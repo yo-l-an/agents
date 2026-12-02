@@ -44,6 +44,8 @@ A worker starts **cold**: it sees none of this conversation. Each brief carries:
 
   Always close the policy with: "Commits stay local: leave pushing, amending and history rewrites to the lead, and let the hooks run. A fix to an earlier commit goes in a new commit that names the commit it belongs to; the lead folds it."
 
+Before the first worker of a session, check `approval_relay` in `agy_status`: `false` means the gate cannot approve and every worker stops at its first command ([TROUBLESHOOTING.md](TROUBLESHOOTING.md), "`allow` is refused").
+
 Record the base commit with `git -C <repo> rev-parse HEAD`, then call `agy_start`. Keep each worker's `task_id` and base.
 
 ## 2. Wait

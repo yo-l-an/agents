@@ -13,7 +13,7 @@ Exits with one JSON line:
   2  attention    a request needs the lead: `requests` (compact, with `why`), `allowed` (what the gate let through)
   3  timeout      still working after --timeout seconds (just run it again)
   4  quota        a task stopped on `quota_exhausted` or `rate_limited`: `quota_hit` lists them
-  1  error        the broker call failed
+  1  error        the broker call failed, or the gate cannot approve (`approval_relay` is off for the broker in use)
 """
 import argparse
 import json
@@ -144,6 +144,17 @@ def main():
     # Housekeeping, detached so it never delays the wait: forget workers idle for over 7 days.
     subprocess.Popen([sys.executable, str(Path(__file__).with_name("prune.py"))],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+
+    if not a.no_gate:  # with the relay off every allow is refused: say so now, not at the first worker's prompt
+        try:
+            relay = call("agy_status", {}).get("approval_relay")
+        except Exception as exc:
+            print(json.dumps({"result": "error", "error": str(exc)[:1000]}))
+            return 1
+        if not relay:
+            print(json.dumps({"result": "error", "error": "approval_relay is off in the config of the broker in use, so "
+                              "the gate cannot approve anything: TROUBLESHOOTING.md, `allow` is refused"}))
+            return 1
 
     rules = deny_rules()
     allowed = []

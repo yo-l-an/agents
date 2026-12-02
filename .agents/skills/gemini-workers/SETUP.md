@@ -96,15 +96,16 @@ To change a rule:
 
 ## Server config
 
-- `approval_relay = true` lets the lead approve one-time permission prompts. `max_live_sessions = 4` caps the workers.
+- `approval_relay = true` lets the lead approve one-time permission prompts. It is the user's decision: they set it by running the setup script or editing the file, and the lead never sets it. `max_live_sessions = 4` caps the workers.
 - The config folder and file must be writable by your account only, or the server rejects them with `Configuration must be user-owned`. The setup scripts set this up: on Windows, owner, SYSTEM and Administrators only, with no inheritance; on macOS and Linux, `700` on the folder and `600` on the file.
-- The file is UTF-8 without a BOM. After a manual change, run `<python> <install dir>/server.py stop`.
+- The file is UTF-8 without a BOM. After a manual change, run `<python> <install dir>/server.py stop`, then open a new Claude Code session: an open one keeps the old config and answers `broker_identity_mismatch`.
 
 ## Packaged Claude app
 
 Windows only. The Claude desktop app for Windows is an MSIX package. Windows redirects what its child processes write under `%LOCALAPPDATA%` and `%APPDATA%` into the package's own folder, `%LOCALAPPDATA%\Packages\<Claude package>\LocalCache\{Local,Roaming}`. Inside the app they still see it at the plain path; every other process sees only the plain path. That folder holds the broker the app starts: its state (`Local\AntigravityMCP`) and its config (`Roaming\AntigravityMCP\config.toml`).
 
-- Run `setup.ps1` and `server.py` (`stop`, `doctor`, `call`) from Claude Code inside the app. From a normal terminal they work on the plain-path copies, which the app's broker never reads.
+- The app and the Claude Code CLI in a terminal therefore run **two brokers with two configs**. Set up each one you use: run `setup.ps1` from Claude Code inside the app for the app, and from Claude Code in a terminal for the CLI. Without its own config a broker uses the server's defaults (`approval_relay = false`), and every approval fails with `human_review_required`. The last lines of the script print the `approval_relay` of the broker in use.
+- The same goes for `server.py` (`stop`, `doctor`, `call`): from a normal terminal it works on the plain-path copies, which the app's broker never reads.
 - To edit the config by hand from outside the app, edit the package's copy.
 - `~/.gemini`, `~/.claude` and the install folder sit outside AppData, so every process shares them. The skill's scripts look in both places.
 

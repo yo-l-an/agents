@@ -25,6 +25,7 @@ Root cause, tested on agy 1.5.14 with a bare ACP client: the `acp` engine never 
 ## Worktrees
 
 - `agy_start` with `worktree` fails with `worktree_refused` ("Windows could not verify object ownership or permissions"): make the worktrees with `scripts/worktree.py create` and start each worker on its folder with `workdir`.
+- A test logs a `PhpError` about `vendor/autoload.php`: `composer install` was not run in the fresh worktree. Tests that need PHP need it, so put it in the brief (SKILL.md, "Environment").
 - `git worktree remove --force` fails with "Directory not empty" (long `node_modules` paths on Windows), leaving the folder and the branch: run `scripts/worktree.py cleanup`, which deletes the folder with long-path support, prunes, and deletes the branch.
 
 ## A worker ends its turn with work left
@@ -43,7 +44,21 @@ Its summary says it is waiting ("waiting for completion", "running tests") or th
 
 ## `allow` is refused
 
-`approval_relay` is off, or the server rejected its config. Run `doctor`, then see SETUP.md (Server config). Until it is fixed, deny the prompt and tell the user.
+The call fails with `human_review_required` ("Only a person may approve"). `approval_relay` is off for the broker in use, or the server rejected its config. `doctor` does not show the setting. Read it from the broker: `<python> <install dir>/server.py call agy_status` (`approval_relay`). The waiter reads it when it starts, and exits with `error` when it is off.
+
+Usual cause on Windows: the config is missing **where this broker looks**. The Claude desktop app and the Claude Code CLI each have their own (SETUP.md, "Packaged Claude app"). A setup run in one leaves the other at the server's default, `approval_relay = false`.
+
+Fix: ask the user to run the setup script in the app or the terminal where the workers fail. In Claude Code they can type `! powershell -ExecutionPolicy Bypass -File "<skill>\setup\setup.ps1"`. Turning the relay on is the user's decision (it lets the lead approve in their place), so the lead never edits that config itself. Until it is on, deny the prompt, close the worker and tell the user. Approving through a faked terminal, or moving the task to another engine to avoid the approval, would take the decision from them.
+
+## `broker_identity_mismatch`
+
+Seen right after the setup script or a config change. The broker has the new config, and the session's MCP connection still holds the old one. Open a new Claude Code session. The `stop` command in the error's `next_steps` does not help here: the old connection would start a broker with the old config again.
+
+To carry on in the same session, call the server directly; each call reads the new config: `<python> <install dir>/server.py call <tool> --args -`, with the JSON on stdin. The waiter already works this way.
+
+## `Invalid \escape` from `server.py call`
+
+On Windows the shell mangles JSON quotes given to `--args`. Write the JSON to a file and pass `--args - < file`.
 
 ## Server down: one-shot CLI
 

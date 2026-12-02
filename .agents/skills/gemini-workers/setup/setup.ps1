@@ -55,6 +55,8 @@ foreach ($p in @($cfgDir, $cfg)) {
 if ($changed) { Write-Host "config changed: restarting broker"; & $python "$InstallDir\server.py" stop | Out-Null }
 $doctor = & $python "$InstallDir\server.py" doctor
 $doctor | Select-String 'signed_in|acp_available|findings|^ok ='
+# doctor does not show it: read it from the broker Claude Code uses here.
+Write-Host "approval_relay = $((& $python "$InstallDir\server.py" call agy_status | ConvertFrom-Json).approval_relay)"
 
 Write-Step "Register MCP server in Claude Code (user scope)"
 claude mcp get antigravity *> $null

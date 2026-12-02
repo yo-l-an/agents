@@ -62,6 +62,8 @@ if [ "$changed" = 1 ]; then
     "$python" "$install_dir/server.py" stop >/dev/null || true
 fi
 "$python" "$install_dir/server.py" doctor | grep -E 'signed_in|acp_available|findings|^ok =' || true
+# doctor does not show it: read it from the broker Claude Code uses here.
+"$python" "$install_dir/server.py" call agy_status | grep -Eo '"approval_relay": ?[a-z]+' || true
 
 step "Register MCP server in Claude Code (user scope)"
 if claude mcp get antigravity >/dev/null 2>&1; then
