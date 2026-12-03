@@ -118,6 +118,19 @@ def compact(request, why):
     return row
 
 
+# agy can also end a turn normally (end_turn) with the quota notice as its last text, and no error code.
+QUOTA_TEXT = re.compile(r"quota reached|quota exceeded|resets in \d+h", re.IGNORECASE)
+
+
+def quota_code(task):
+    """`quota_exhausted` or `rate_limited` when the task stopped on the quota, else None."""
+    code = (task.get("error") or {}).get("code")
+    if code in ("quota_exhausted", "rate_limited"):
+        return code
+    if task.get("turn_status") == "completed" and QUOTA_TEXT.search(str(task.get("summary") or "")[-400:]):
+        return "quota_exhausted"
+    return None
+
 def settled(task):
     return task.get("turn_status") in DONE and task.get("activity") != "background"
 
@@ -192,10 +205,10 @@ def main():
                               "tasks": [brief(t) for t in watched]}, ensure_ascii=False))
             return 2
         # The quota is shared by every worker: one hit means the others stop soon too.
-        hit = [t for t in watched if (t.get("error") or {}).get("code") in ("quota_exhausted", "rate_limited")]
+        hit = [t for t in watched if quota_code(t)]
         if hit:
             print(json.dumps({"result": "quota", "quota_hit": [{"task_id": t["task_id"], "name": t.get("name"),
-                                                               "code": t["error"]["code"]} for t in hit],
+                                                               "code": quota_code(t)} for t in hit],
                               **gated, "tasks": [brief(t) for t in watched]}, ensure_ascii=False))
             return 4
         done = [settled(t) for t in watched]

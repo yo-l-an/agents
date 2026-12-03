@@ -10,6 +10,8 @@ Health check first: `<python> <install dir>/server.py doctor` (`py -3` on Window
 - `error.uncertain`: the action may already have happened. Inspect the task with `agy_get` before you do anything else.
 - `not_signed_in`: ask the user to run `agy` in a terminal and sign in.
 - `quota_exhausted` or `rate_limited`: wait for the quota and resume, as in SKILL.md "Quota used up". The quota is shared by every worker.
+- A worker's turn ends `completed` / `end_turn` minutes after it started, its summary "⚠ Individual quota reached. … Resets in 3h28m": the same quota stop, without an error code. The waiter reads that notice and exits with `quota`; an older waiter reported it as `settled`. Do not review it as done: wait for the quota, then resume it.
+- The gate hands you `git restore`, `git checkout -- <file>` or a recursive delete (`Remove-Item -Recurse`) with "matches an agy deny rule that agy did not enforce": agy's deny rules cover them. Deny, and `agy_send` the alternative (edit the file back by hand, leave generated files unstaged, run the tool without its cache).
 - `workspace_busy`: another task holds that folder, or one inside or around it (`ids.blocking_task_id`, `claims`). A worker that is still working: wait for it, or give the new worker its own worktree (`worktree.py create`). A finished one that still holds it (`claims` kind `subagents` or `background`): `agy_close` it.
 
 ## Waiter exits with `error`

@@ -35,6 +35,7 @@ A worker starts **cold**: it sees none of this conversation. Each brief carries:
 - **Environment**, by layout:
   - Worktrees: a fresh worktree has no installed dependencies and none of the untracked local files (`node_modules`, `vendor/`, `.env`). Tell it to install them, or where the main checkout's copy is. A shared local service (a Docker site, a running dev server) serves the main checkout, not the worktree: tests against it check old code, so leave them to the lead, who runs them after landing.
   - Shared checkout: "The user and earlier workers commit on this branch too. Stay on the branch. Stage only your own files, by path (never `git add -A` or `git add .`), and commit them by path. When git reports `index.lock`, wait a few seconds and retry. A test that fails in a file outside your scope may be someone else's work in progress: report it, leave it." Keep commands that rewrite many files (formatters, codegen run with write) on the worker's own paths.
+- **Hard denials**: agy refuses discarding changes with git (`restore`, `checkout --`, `reset`, `clean`, `stash`) and recursive deletes, so never brief a step that needs one. Say instead how to undo an edit (edit the file again), what to leave unstaged, and how to work around a stale cache without deleting it.
 - **Test**: the tests, typecheck, lint and formatter runs that prove the work. Take them from the project's scripts (`package.json`, `composer.json`, `pyproject.toml`).
 - **Autonomy**: "Work to the end in one turn, without asking. Wait for long commands inside the turn. End the turn only when everything is committed and the tests pass, or when you are blocked, and then say why. Where a choice is open, take the conservative option and record it in the commit message."
 - **Commit policy**, written out in full. The first source that speaks wins:
@@ -64,7 +65,7 @@ The waiter is your only watch. It polls the broker locally and for free, and exi
   - **Question**: answer `{"answers": {...}}` from the user's request, taking the conservative option where the request is silent. Stop for the user only when the answer would change the result they asked for.
   - **Permission prompt**: reply `{"decision": "allow"}` (one-time) when the action serves the brief, stays in the worker's folder, and is reversible (deleting files git tracks is). Otherwise reply `{"decision": "deny"}` and `agy_send` the safe alternative. When the gate stops on a safe command class again and again, widen `LEAD_RULES` or `--allow-path` rather than answering each one (SETUP.md).
 - `timeout` (exit 3): still working. Start it again.
-- `quota` (exit 4): a worker stopped on `quota_exhausted` or `rate_limited` (`quota_hit`). Wait for the quota, then resume: see "Quota used up" below.
+- `quota` (exit 4): a worker stopped on `quota_exhausted` or `rate_limited` (`quota_hit`), or ended its turn with agy's quota notice ("Individual quota reached … Resets in 3h28m") as its last text. Wait for the quota, then resume: see "Quota used up" below.
 - `error` (exit 1): see [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
 ### Quota used up
