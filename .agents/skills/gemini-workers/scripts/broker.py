@@ -4,6 +4,8 @@
   "antigravity"). Override with the ANTIGRAVITY_MCP_SERVER environment variable.
 - find_db(): the broker's state.sqlite3, from the server's own rules: `state_dir` in its config, else
   %LOCALAPPDATA%\\AntigravityMCP (Windows) or $XDG_STATE_HOME/antigravity-mcp, ~/.local/state/antigravity-mcp.
+
+Importing it sets AGY_CLI_DISABLE_AUTO_UPDATE for every agy the scripts start, directly or through server.py.
 """
 import glob
 import json
@@ -12,6 +14,10 @@ from pathlib import Path
 
 DEFAULT_INSTALL = Path.home() / "tools" / "antigravity-mcp"
 WINDOWS = os.name == "nt"
+
+# agy's background update check starts a detached updater whose `agy --version` flashes a console window on
+# Windows. The agy processes started for the workers skip it; agy run by hand in a terminal still updates.
+os.environ.setdefault("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
 
 
 def server_path():

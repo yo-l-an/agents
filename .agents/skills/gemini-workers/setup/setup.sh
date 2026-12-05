@@ -5,6 +5,10 @@
 # The install folder defaults to the one Claude Code already runs, else ~/tools/antigravity-mcp.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
+# The agy the broker starts skips agy's background update check, through the MCP registration below;
+# agy run by hand still updates.
+no_update="AGY_CLI_DISABLE_AUTO_UPDATE=true"
+export AGY_CLI_DISABLE_AUTO_UPDATE=true  # for a broker this script starts
 version="v0.1.1"
 install_dir=""
 while [ $# -gt 0 ]; do
@@ -66,10 +70,15 @@ fi
 "$python" "$install_dir/server.py" call agy_status | grep -Eo '"approval_relay": ?[a-z]+' || true
 
 step "Register MCP server in Claude Code (user scope)"
-if claude mcp get antigravity >/dev/null 2>&1; then
+if current="$(claude mcp get antigravity 2>&1)" && grep -qF "$no_update" <<<"$current"; then
     echo "already registered"
 else
-    claude mcp add --transport stdio --scope user antigravity -- "$python" "$install_dir/server.py" serve
+    if claude mcp get antigravity >/dev/null 2>&1; then
+        echo "registering again with $no_update"
+        claude mcp remove antigravity -s user >/dev/null
+    fi
+    # -e takes every argument up to --, so it goes after the name.
+    claude mcp add --transport stdio --scope user antigravity -e "$no_update" -- "$python" "$install_dir/server.py" serve
 fi
 
 step "Claude Code allow rule"

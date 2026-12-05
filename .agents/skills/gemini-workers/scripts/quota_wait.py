@@ -20,6 +20,8 @@ import sys
 import time
 from datetime import datetime
 
+import broker  # noqa: F401  sets AGY_CLI_DISABLE_AUTO_UPDATE for the agy it starts
+
 EMPTY = 0.01  # a bucket with less than 1% left counts as used up
 
 

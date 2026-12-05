@@ -9,6 +9,10 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $here = $PSScriptRoot
+# agy's background update check flashes a console window when a windowless process starts agy (the broker
+# does). The agy the broker starts skips it, through the MCP registration below; agy run by hand still updates.
+$noUpdate = "AGY_CLI_DISABLE_AUTO_UPDATE=true"
+$env:AGY_CLI_DISABLE_AUTO_UPDATE = "true"  # for a broker this script starts
 
 function Write-Step($text) { Write-Host "`n== $text" -ForegroundColor Cyan }
 
@@ -59,11 +63,14 @@ $doctor | Select-String 'signed_in|acp_available|findings|^ok ='
 Write-Host "approval_relay = $((& $python "$InstallDir\server.py" call agy_status | ConvertFrom-Json).approval_relay)"
 
 Write-Step "Register MCP server in Claude Code (user scope)"
-claude mcp get antigravity *> $null
-if ($LASTEXITCODE -eq 0) {
+$current = & { $ErrorActionPreference = "Continue"; claude mcp get antigravity 2>&1 | Out-String }
+$registered = $LASTEXITCODE -eq 0
+if ($registered -and $current.Contains($noUpdate)) {
     Write-Host "already registered"
 } else {
-    claude mcp add --transport stdio --scope user antigravity -- $python "$InstallDir\server.py" serve
+    if ($registered) { Write-Host "registering again with $noUpdate"; claude mcp remove antigravity -s user | Out-Null }
+    # -e takes every argument up to --, so it goes after the name.
+    claude mcp add --transport stdio --scope user antigravity -e $noUpdate -- $python "$InstallDir\server.py" serve
 }
 
 Write-Step "Claude Code allow rule"

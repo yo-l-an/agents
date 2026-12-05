@@ -49,7 +49,13 @@ Both take the release (`-Version` / `--version`, default `v0.1.1`) and the insta
 2. Sets agy's allow and deny lists from `setup/agy-permissions.json` (`setup/merge.py agy`).
 3. Copies `setup/antigravity-mcp.config.toml` to the config path above, readable by your account only.
 4. Checks the install with `<python> <install dir>/server.py doctor`, which also checks the agy sign-in without spending quota.
-5. Registers the server in Claude Code at user scope: `claude mcp add --transport stdio --scope user antigravity -- <full path to python> <install dir>/server.py serve`.
+5. Registers the server in Claude Code at user scope: `claude mcp add --transport stdio --scope user antigravity -e AGY_CLI_DISABLE_AUTO_UPDATE=true -- <full path to python> <install dir>/server.py serve`. A registration without that variable is replaced.
+
+### agy updates
+
+agy checks for updates at most every 15 minutes, in a detached updater. When a process without a console window starts agy, as the broker does, that updater's `agy --version` opens a console window for a moment on Windows. So the agy that the broker and the skill's scripts start never checks: `AGY_CLI_DISABLE_AUTO_UPDATE=true` is set in the MCP registration (step 5), and `scripts/broker.py` sets it for every script that imports it. agy that you run yourself in a terminal still updates itself, and so do the workers from then on, since they run that same binary. The server itself is not modified.
+
+The variable reaches a broker only through the `serve` process that started it. After the setup script re-registers the server, `serve` processes that started earlier don't have the variable: restart the Claude app, or close the Claude Code sessions started before the change.
 6. Allows its tools without a prompt: adds `mcp__antigravity` to `permissions.allow` in `~/.claude/settings.json`.
 
 ## Files
