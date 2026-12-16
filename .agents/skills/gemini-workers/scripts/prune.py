@@ -20,8 +20,8 @@ from pathlib import Path
 from broker import find_db, server_path
 
 ACTIVE = {"starting", "running", "waiting", "interrupting"}
-# Pinned workers are never deleted. The file sits in the home folder, outside AppData, so the
-# viewer (started from Explorer) and this script (started inside the Claude app) share it.
+# Pinned workers are never deleted. The file sits in the home folder, outside AppData, so the shared viewer
+# (started from Explorer, through viewer_source.py) and this script (started inside the Claude app) share it.
 PINS = Path.home() / ".gemini-workers" / "pinned.json"
 
 

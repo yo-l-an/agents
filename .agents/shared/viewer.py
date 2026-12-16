@@ -1,207 +1,64 @@
-"""Live, read-only view of every Gemini worker, for the human. The lead never calls it.
+"""Live, read-only view of every worker, Gemini and Codex alike, for the human. The lead never calls it.
 
-    double-click viewer.cmd (Windows) or viewer.command (macOS),
-    or: python viewer.py [--port 7380] [--no-browser] [--db <state.sqlite3>]
+    double-click guide-workers/scripts/viewer.cmd (Windows) or viewer.command (macOS),
+    or: python viewer.py [--port 7380] [--no-browser] [--gemini-db <state.sqlite3>]
     It opens http://localhost:7380 and runs until its console window is closed.
 
-Reads the antigravity broker's SQLite store in read-only mode, so it cannot change,
-slow down or be seen by any worker or by the lead. Binds to 127.0.0.1 only. Its one write is
-the pin list (~/.gemini-workers/pinned.json): pinned workers are never deleted by prune.py.
+Each worker skill brings a `scripts/viewer_source.py` that reads its own records and gives the viewer its workers,
+their events in one shared form, its account usage, and its pin list. The viewer finds them in this repo's
+.agents/skills, from its own real path. A source that fails to load or read is reported, and the others still show.
+Binds to 127.0.0.1 only. Its one write is a source's pin list: pinned workers are never deleted after 7 days.
 """
 import argparse
+import importlib.util
 import json
-import os
-import shutil
-import sqlite3
-import subprocess
 import sys
-import threading
-import time
 import webbrowser
-from contextlib import contextmanager
-from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from broker import find_db, server_path
-from prune import load_pins, save_pins
-
-DB = find_db()
-# The broker's events keep only the first 500 bytes of each prompt (antigravity-mcp v0.1.1, `preview`).
-# The worker receives all of it, and agy records all of it in its own conversation database.
-PREVIEW_BYTES = 500
-CONVERSATIONS = Path.home() / ".gemini" / "antigravity-cli" / "conversations"
-USER_INPUT_STEP = 14  # agy's step_type for a message sent to the worker
-USAGE = {"groups": None, "error": None, "at": None}
+SKILLS_DIR = Path(__file__).resolve().parents[1] / "skills"
+SOURCES = {}  # key ("gemini", "codex") -> module
+LOAD_ERRORS = []
 
 
-def watch_usage(every=120):
-    """Keep the account quota fresh. `agy -p /usage` is a slash command: it reads the quota
-    without calling a model or saving a conversation, in about 2 seconds."""
-    agy = shutil.which("agy")
-    while True:
+def load_sources():
+    for path in sorted(SKILLS_DIR.glob("*/scripts/viewer_source.py")):
+        key = path.parents[1].name.removesuffix("-workers")
+        sys.path.insert(0, str(path.parent))  # its sibling modules (broker.py, codex_runs.py)
         try:
-            if not agy:
-                raise RuntimeError("agy is not on PATH")
-            out = subprocess.run([agy, "--output-format", "json", "-p", "/usage"], capture_output=True,
-                                 text=True, encoding="utf-8", timeout=90,
-                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            data = json.loads(out.stdout)
-            groups = data["command"]["data"]["groups"]
-            USAGE.update(groups=groups, error=None, at=time.time())
-        except Exception as exc:  # keep the last good reading, report why this one failed
-            USAGE.update(error=str(exc) or type(exc).__name__)
-        time.sleep(every)
-SHOWN = ("turn_started", "steer", "thought", "message", "tool_call", "tool_update", "file_change",
-         "request_opened", "request_resolved", "turn_completed", "background_started",
-         "background_settled", "process_exited", "system")
+            spec = importlib.util.spec_from_file_location(f"viewer_source_{key.replace('-', '_')}", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            SOURCES[key] = module
+        except Exception as exc:  # one broken source must not hide the others
+            LOAD_ERRORS.append(f"{key}: {exc}")
 
 
-@contextmanager
-def connect():
-    """Read-only connection. Falls back to a query-only one when SQLite cannot open the file
-    read-only (it can fail on a WAL database whose -shm file it is not allowed to create)."""
-    if not os.path.exists(DB):
-        raise sqlite3.OperationalError(f"no broker database at {DB}")
-    try:
-        c = sqlite3.connect(Path(DB).as_uri() + "?mode=ro", uri=True, timeout=5)
-        c.execute("select 1 from tasks limit 1")
-    except sqlite3.OperationalError:
-        c = sqlite3.connect(DB, timeout=5)
-        c.execute("pragma query_only = on")
-    try:
-        yield c
-    finally:
-        c.close()
+def split_id(task):
+    key, _, local = task.partition(":")
+    return SOURCES[key], local
 
 
-def tasks():
-    pins = load_pins()
-    with connect() as c:
-        rows = c.execute("select id, status, created, data from tasks order by created desc").fetchall()
-        out = []
-        for tid, status, created, data in rows:
-            d = json.loads(data)
-            last = c.execute("select max(seq), max(ts) from events where task=?", (tid,)).fetchone()
-            usage = c.execute("select data from events where task=? and kind='turn_completed' "
-                              "order by seq desc limit 1", (tid,)).fetchone()
-            u = json.loads(usage[0]) if usage else {}
-            out.append({
-                "id": tid, "status": status, "created": created, "name": d.get("name") or tid[:8],
-                "workdir": d.get("workdir") or d.get("cwd"), "model": d.get("model"),
-                "turn": d.get("turn_id"), "turn_status": d.get("turn_status"), "activity": d.get("activity"),
-                "last_seq": last[0] or 0, "last_ts": last[1], "context": u.get("context"),
-                "tokens": (u.get("usage") or {}).get("totalTokens"), "pinned": tid in pins,
-            })
-        return out
-
-
-def load_redact():
-    """The broker's own secret redaction, so a full prompt hides what its preview hides. None when the
-    server cannot be imported: full prompts are then not shown at all."""
-    try:
-        sys.path.insert(0, str(server_path().parent))
-        from antigravity_local_mcp.security import redact
-        return redact
-    except Exception:
-        return None
-
-
-REDACT = load_redact()
-_SENT = {}  # session id -> (database mtime, texts of the messages sent to the worker)
-
-
-def varint(buf, i):
-    value = shift = 0
-    while True:
-        b = buf[i]
-        i += 1
-        value |= (b & 0x7F) << shift
-        if b < 0x80:
-            return value, i
-        shift += 7
-
-
-def proto_strings(buf, depth=0):
-    """Every UTF-8 string in a protobuf message, found without its schema. None when buf is not one."""
-    out, i = [], 0
-    try:
-        while i < len(buf):
-            key, i = varint(buf, i)
-            kind = key & 7
-            if kind == 0:
-                _, i = varint(buf, i)
-            elif kind in (1, 5):
-                i += 8 if kind == 1 else 4
-            elif kind == 2:
-                size, i = varint(buf, i)
-                chunk, i = buf[i:i + size], i + size
-                if i > len(buf):
-                    return None
-                try:
-                    out.append(chunk.decode("utf-8"))
-                except UnicodeDecodeError:
-                    pass
-                if depth < 8:
-                    out += proto_strings(chunk, depth + 1) or []
-            else:
-                return None
-        return out
-    except IndexError:
-        return None
-
-
-def sent_texts(session):
-    """The strings inside each message sent to the worker, read from agy's conversation database."""
-    path = CONVERSATIONS / f"{session}.db"
-    stamp = max((os.path.getmtime(f) for f in (path, Path(f"{path}-wal")) if f.exists()), default=None)
-    if stamp is None:
-        return []
-    if _SENT.get(session, (None,))[0] != stamp:
-        c = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)
+def all_tasks():
+    tasks, errors = [], list(LOAD_ERRORS)
+    for key, source in SOURCES.items():
         try:
-            rows = c.execute("select step_payload from steps where step_type=? order by idx", (USER_INPUT_STEP,))
-            texts = [s for (payload,) in rows if payload for s in proto_strings(bytes(payload)) or []]
-        finally:
-            c.close()
-        _SENT[session] = (stamp, texts)
-    return _SENT[session][1]
+            tasks += [{**task, "id": f"{key}:{task['id']}", "source": source.NAME} for task in source.tasks()]
+        except Exception as exc:
+            errors.append(f"{source.NAME}: {exc}")
+            sys.stderr.write(f"{source.NAME}: {exc}\n")
+    return {"tasks": tasks, "errors": errors}
 
 
-def full_prompt(session, shown):
-    """The whole prompt whose preview is `shown`, redacted like the preview. None when it is not cut,
-    or when it cannot be found."""
-    if len(shown.encode("utf-8")) < PREVIEW_BYTES - 3 or not session or not REDACT:
-        return None
-    try:
-        found = [str(REDACT(s)) for s in sent_texts(session) if len(s.encode("utf-8")) > len(shown.encode("utf-8"))]
-    except (OSError, sqlite3.Error):
-        return None
-    return max((s for s in found if s.startswith(shown)), key=len, default=None)
-
-
-def events(task, after):
-    marks = ",".join("?" * len(SHOWN))
-    with connect() as c:
-        rows = c.execute(f"select seq, turn, ts, kind, origin, data from events where task=? and seq>? "
-                         f"and kind in ({marks}) order by seq limit 2000", (task, after, *SHOWN)).fetchall()
-        owner = c.execute("select data from tasks where id=?", (task,)).fetchone()
-        session = json.loads(owner[0]).get("session_id") if owner else None
-        out = []
-        for s, t, ts, k, o, d in rows:
-            data = json.loads(d)
-            if k in ("turn_started", "steer") and data.get("prompt_preview"):
-                whole = full_prompt(session, data["prompt_preview"])
-                if whole:
-                    data["prompt"] = whole
-                elif len(data["prompt_preview"].encode("utf-8")) >= PREVIEW_BYTES - 3:
-                    data["prompt_cut"] = True
-            if k == "request_opened":  # say what is being asked, from the request record
-                req = c.execute("select data from requests where id=?", (data.get("request_id"),)).fetchone()
-                if req:
-                    r = json.loads(req[0])
-                    data["what"] = r.get("command") or r.get("title") or r.get("tool_name")
-            out.append({"seq": s, "turn": t, "ts": ts, "kind": k, "origin": o, "data": data})
+def all_usage():
+    out = []
+    for source in SOURCES.values():
+        try:
+            out.append({"source": source.NAME, **source.usage()})
+        except Exception as exc:
+            out.append({"source": source.NAME, "groups": None, "error": str(exc), "at": None})
     return out
 
 
@@ -225,20 +82,21 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/":
                 self.send(200, PAGE, "text/html; charset=utf-8")
             elif url.path == "/api/usage":
-                self.send(200, json.dumps(USAGE), "application/json")
+                self.send(200, json.dumps(all_usage()), "application/json")
             elif url.path == "/api/tasks":
-                self.send(200, json.dumps(tasks()), "application/json")
+                self.send(200, json.dumps(all_tasks()), "application/json")
             elif url.path == "/api/events":
-                self.send(200, json.dumps(events(q["task"][0], int(q.get("after", ["0"])[0]))), "application/json")
+                source, task = split_id(q["task"][0])
+                self.send(200, json.dumps(source.events(task, int(q.get("after", ["0"])[0]))), "application/json")
             else:
                 self.send(404, "not found", "text/plain")
-        except (sqlite3.Error, KeyError, ValueError) as exc:
-            sys.stderr.write(f"{url.path}: {exc} (database: {DB})\n")
-            self.send(503, json.dumps({"error": f"{exc} (database: {DB})"}), "application/json")
+        except Exception as exc:
+            sys.stderr.write(f"{url.path}: {exc}\n")
+            self.send(503, json.dumps({"error": str(exc)}), "application/json")
 
     def do_POST(self):
-        # The only write: the pin list, never the broker's database. Same-origin JSON only,
-        # so another web page cannot pin or unpin through the browser.
+        # The only write: a source's pin list. Same-origin JSON only, so another web page cannot pin or unpin
+        # through the browser.
         origin = self.headers.get("Origin", "")
         if urlparse(self.path).path != "/api/pin" or not origin.startswith(("http://localhost:", "http://127.0.0.1:")) \
                 or self.headers.get("Content-Type") != "application/json":
@@ -246,9 +104,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
-            pins = load_pins()
-            (pins.add if body["pinned"] else pins.discard)(str(body["task"]))
-            save_pins(pins)
+            source, task = split_id(str(body["task"]))
+            source.set_pin(task, bool(body["pinned"]))
             self.send(200, json.dumps({"pinned": bool(body["pinned"])}), "application/json")
         except (KeyError, ValueError, OSError) as exc:
             self.send(400, json.dumps({"error": str(exc)}), "application/json")
@@ -256,7 +113,7 @@ class Handler(BaseHTTPRequestHandler):
 
 PAGE = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Gemini workers</title>
+<title>Workers</title>
 <style>
 :root{--bg:#f7f7f5;--panel:#fff;--ink:#1d1d1b;--dim:#76766f;--line:#e4e4df;--accent:#2f6fde;--ok:#1f8a4c;--warn:#b7791f;--bad:#c53030;--code:#f1f1ee}
 @media (prefers-color-scheme:dark){:root{--bg:#141413;--panel:#1c1c1a;--ink:#ecece8;--dim:#93938b;--line:#2c2c29;--accent:#6ea0ff;--ok:#4cc27e;--warn:#e0a84a;--bad:#f07070;--code:#24241f}}
@@ -266,14 +123,15 @@ PAGE = r"""<!doctype html>
 #menu{position:fixed;inset:auto;top:52px;left:12px;margin:0;padding:6px;width:min(380px,calc(100vw - 24px));max-height:70vh;overflow:auto;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 28px rgb(0 0 0/.18)}
 .task{padding:7px 10px;border-radius:7px;cursor:pointer}.task:hover{background:var(--bg)}
 .fin{margin-top:4px;border-top:1px solid var(--line);padding-top:4px}.fin>summary{cursor:pointer;padding:6px 10px;font-size:12px;color:var(--dim);text-transform:uppercase;letter-spacing:.04em}
-.none{padding:6px 10px}.pin{font-size:11px;margin-right:4px}
+.none{padding:6px 10px}.pin{font-size:11px;margin-right:4px}.errors{padding:6px 10px;font-size:12px;color:var(--bad);white-space:pre-wrap}
 .task.sel{background:color-mix(in srgb,var(--accent) 12%,transparent)}.task>b{display:block;font-weight:600;overflow-wrap:anywhere}
 .meta{color:var(--dim);font-size:12px}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:var(--dim)}
 .dot.live{background:var(--ok);box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 25%,transparent)}.dot.wait{background:var(--warn)}.dot.fail{background:var(--bad)}
 main{flex:1;display:flex;flex-direction:column;min-width:0}
-/* A worker reads the same in the header and in the switcher, by rank: its name; then its model and
+/* A worker reads the same in the header and in the switcher, by rank: its name; then its source, model and
    status (.facts); then where it runs and what it has spent (.details). Everything wraps, nothing is truncated. */
 .facts{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;min-width:0}
+.source{font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--dim)}
 .model{font:12px/1.4 ui-monospace,Consolas,monospace;color:var(--ink);background:var(--code);border:1px solid var(--line);border-radius:6px;padding:2px 7px;overflow-wrap:anywhere}
 .state{font-size:12px;color:var(--dim)}
 .details{display:flex;flex-wrap:wrap;gap:2px 16px;font-size:12px;color:var(--dim)}.details:empty{display:none}
@@ -318,43 +176,45 @@ label{color:var(--dim);font-size:12px;user-select:none}
 .empty{color:var(--dim);padding:40px;text-align:center}
 </style></head><body>
 <div id="menu" popover><div id="tasks"></div></div>
-<main><header><div class="top"><button id="pick" popovertarget="menu" title="Switch worker"><span id="pdot" class="dot"></span><span class="name" id="title">Gemini workers</span><span class="caret">▾</span></button>
+<main><header><div class="top"><button id="pick" popovertarget="menu" title="Switch worker"><span id="pdot" class="dot"></span><span class="name" id="title">Workers</span><span class="caret">▾</span></button>
 <span id="facts" class="facts"></span>
 <span class="controls"><label title="Show the worker's thinking. Untick to see only its messages and actions."><input type="checkbox" id="thoughts" checked> thoughts</label>
 <label title="Scroll to new activity as it arrives. Scrolling up pauses it until you are back at the bottom."><input type="checkbox" id="follow" checked> follow</label>
 <label title="Keep this worker and its transcript. Unpinned workers are deleted 7 days after their last message."><input type="checkbox" id="keep"> do not delete after 7 days</label></span></div>
 <div id="sub" class="details"></div></header>
-<div id="feed"><div class="empty">Live view of the antigravity broker. Read-only.</div></div>
-<footer id="chin"><span>Reading quota…</span></footer></main>
+<div id="feed"><div class="empty">Live view of the Gemini and Codex workers. Read-only.</div></div>
+<footer id="chin"><span>Reading usage…</span></footer></main>
 <script>
 const $=s=>document.querySelector(s);let sel=null,after=0,tools={},list=[],lastMsg=null,lastThought=null;
-const live=t=>t.status!=='closed'&&(t.turn_status==='in_progress'||t.turn_status==='running'||t.activity==='background'||t.status==='working'||t.status==='running');
 const ago=ts=>{if(!ts)return'';const s=Math.round(Date.now()/1000-ts);return s<60?s+'s ago':s<3600?Math.round(s/60)+'m ago':s<86400?Math.round(s/3600)+'h ago':Math.round(s/86400)+'d ago'};
 const hhmm=ts=>new Date(ts*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
 function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
-function dot(t){const d=el('span','dot');if(live(t))d.classList.add('live');else if(t.status==='waiting'||t.status==='needs_resume')d.classList.add('wait');else if(/fail|error/.test(t.turn_status||''))d.classList.add('fail');return d}
-const finished=t=>['closed','archived','interrupted'].includes(t.status);let finOpen=false,keepBusy=false;
+function dot(t){const d=el('span','dot');if(t.is_live)d.classList.add('live');else if(t.status==='waiting'||t.status==='needs_resume')d.classList.add('wait');else if(/fail|error|interrupted/.test(t.turn_status||''))d.classList.add('fail');return d}
+let finOpen=false,keepBusy=false;
 async function loadTasks(){let got;try{got=await (await fetch('/api/tasks')).json()}catch(e){$('#sub').textContent='viewer not reachable';return}
- if(!Array.isArray(got)){$('#sub').textContent='cannot read workers: '+(got.error||'unknown error');return}list=got;
+ if(!Array.isArray(got.tasks)){$('#sub').textContent='cannot read workers: '+(got.error||'unknown error');return}list=got.tasks;
  if(!list.length){$('#title').textContent='No workers yet'}
- const box=$('#tasks');box.textContent='';list.sort((a,b)=>(live(b)-live(a))||((b.last_ts||0)-(a.last_ts||0)));
+ const box=$('#tasks');box.textContent='';list.sort((a,b)=>(b.is_live-a.is_live)||((b.last_ts||0)-(a.last_ts||0)));
  if(!sel&&list.length)pick(list[0].id);
- const done=list.filter(finished);let fin=null;
+ if(got.errors&&got.errors.length)box.append(el('div','errors',got.errors.join('\n')));
+ const done=list.filter(t=>t.is_finished);let fin=null;
  if(done.length){fin=el('details','fin');fin.open=finOpen;fin.ontoggle=()=>{finOpen=fin.open};fin.append(el('summary',null,`Finished (${done.length})`))}
  for(const t of list){const d=el('div','task'+(t.id===sel?' sel':''));d.onclick=()=>{$('#menu').hidePopover();if(t.id!==sel)pick(t.id)};const b=el('b');b.append(dot(t));if(t.pinned)b.append(el('span','pin','📌'));b.append(t.name);d.append(b);
   const facts=el('div','facts');facts.append(...workerFacts(t,[t.turn&&`${t.turn} ${t.turn_status||''}`.trim(),ago(t.last_ts)]));
-  const details=el('div','details');details.append(...workerDetails(t,true));d.append(facts,details);(finished(t)?fin:box).append(d)}
+  const details=el('div','details');details.append(...workerDetails(t,true));d.append(facts,details);(t.is_finished?fin:box).append(d)}
  if(fin){if(done.length===list.length)box.append(el('div','meta none','No active workers'));box.append(fin)}
  const t=list.find(x=>x.id===sel);if(t){$('#title').textContent=t.name;if(!keepBusy)$('#keep').checked=!!t.pinned;$('#pdot').replaceWith(Object.assign(dot(t),{id:'pdot'}));
   $('#facts').replaceChildren(...workerFacts(t));$('#sub').replaceChildren(...workerDetails(t))}}
 // The pieces a worker shows in the header and in the switcher. The switcher adds the turn and the
 // time since the last event to the status, and names the folder (its full path in the tooltip).
-function workerFacts(t,more=[]){const out=[];if(t.model)out.push(el('span','model',t.model));
- out.push(el('span','state',[t.status,t.activity==='background'&&'background',...more].filter(Boolean).join(' · ')));return out}
+function workerFacts(t,more=[]){const out=[el('span','source',t.source)];if(t.model)out.push(el('span','model',t.model));
+ out.push(el('span','state',[t.status,...(t.tags||[]),...more].filter(Boolean).join(' · ')));return out}
 function workerDetails(t,short){const out=[],figure=(value,unit)=>el('span',null,value+' '+unit);
  if(t.workdir){const p=el('span','path',short?t.workdir.split(/[\\/]/).filter(Boolean).pop():t.workdir);if(short)p.title=t.workdir;out.push(p)}
- if(t.tokens)out.push(figure((t.tokens/1e6).toFixed(1)+'M','tokens'));
+ if(t.tokens)out.push(figure(tokenCount(t.tokens),'tokens'));
  if(t.context)out.push(figure(Math.round(100*t.context.used/t.context.size)+'%','context'));return out}
+// A Codex turn often spends tens of thousands of tokens, which would read 0.0M.
+const tokenCount=n=>n<1e5?Math.round(n/1e3)+'K':(n/1e6).toFixed(1)+'M';
 function pick(id){sel=id;after=0;tools={};lastMsg=lastThought=group=null;$('#feed').textContent='';loadTasks();poll()}
 function card(cls,kind,text,ts){const e=el('div','ev '+cls);if(ts)e.append(el('span','time',hhmm(ts)));e.append(el('span','k',kind));if(text!=null)e.append(document.createTextNode(text));return e}
 function add(e){$('#feed').append(e)}
@@ -378,9 +238,11 @@ function inGroup(e,label,cls){if(!group){group=el('details','acts');group.open=t
  group._body.append(e);
  return chip}
 function grow(c,text){c._raw=(c._raw||'')+(text||'');c.lastChild.textContent=c._raw.trim()}
+// Gemini streams a message or a thought in pieces, which grow one card. Codex sends each one whole (is_whole),
+// so each gets its own card.
 function render(ev){const d=ev.data,k=ev.kind;
- if(k!=='message')lastMsg=null;if(k!=='thought')lastThought=null;
- if(k==='turn_started'||k==='steer'){closeGroup();// The full prompt when the viewer found it in agy's record, else the broker's 500-byte preview, marked when cut.
+ if(k!=='message'||d.is_whole)lastMsg=null;if(k!=='thought'||d.is_whole)lastThought=null;
+ if(k==='turn_started'||k==='steer'){closeGroup();// The full prompt when the source has it, else the broker's 500-byte preview, marked when cut.
   const c=card('prompt',k==='steer'?'lead steers':'lead · '+ev.turn,d.prompt||d.prompt_preview||'',ev.ts);
   if(d.prompt_cut)c.append(el('span','meta','… (cut: the broker keeps the first 500 bytes; the worker got the whole prompt)'));add(c);return}
  if(k==='thought'){closeGroup();if(lastThought){grow(lastThought,d.text);return}const c=card('thought','thinking','',ev.ts);grow(c,d.text);c.hidden=!$('#thoughts').checked;lastThought=c;add(c);return}
@@ -393,10 +255,10 @@ function render(ev){const d=ev.data,k=ev.kind;
  if(k==='file_change'){const p=(d.path||'').replace(/^\/([A-Za-z]:)/,'$1');inGroup(card('file','changed',p,ev.ts),'changed '+p.split(/[\\/]/).pop());return}
  if(k==='request_opened'){inGroup(card('req','asks '+(d.kind||'request'),d.what||'',ev.ts),'asks: '+(d.what||d.kind||'request'),'req');return}
  if(k==='request_resolved'){const o=(d.decision&&(d.decision.option_id||(d.decision.outcome||{}).optionId))||d.status;inGroup(card('req','answered',`${o} by ${(d.decision||{}).by||'?'}`,ev.ts),`${o} by ${(d.decision||{}).by||'?'}`,'req');return}
- if(k==='turn_completed'){closeGroup();const u=d.usage||{};add(card('sys','turn',`${d.status||''} · ${d.stop_reason||''}${u.totalTokens?' · '+(u.totalTokens/1e6).toFixed(2)+'M tokens':''}`,ev.ts));return}
+ if(k==='turn_completed'){closeGroup();const u=d.usage||{};add(card('sys','turn',`${d.status||''} · ${d.stop_reason||''}${u.totalTokens?' · '+tokenCount(u.totalTokens)+' tokens':''}`,ev.ts));return}
  add(card('sys',k.replace('_',' '),d.reason||d.action||'',ev.ts))}
-async function poll(){if(!sel)return;const id=sel;try{const evs=await (await fetch(`/api/events?task=${id}&after=${after}`)).json();
- if(id!==sel)return;const first=after===0;for(const ev of evs){render(ev);after=ev.seq}
+async function poll(){if(!sel)return;const id=sel;try{const evs=await (await fetch(`/api/events?task=${encodeURIComponent(id)}&after=${after}`)).json();
+ if(id!==sel||!Array.isArray(evs))return;const first=after===0;for(const ev of evs){render(ev);after=ev.seq}
  if(evs.length)follow(first)}catch(e){}}
 // The header's height varies with wrapping, so the switcher opens just below wherever it ends.
 $('#menu').addEventListener('beforetoggle',e=>{if(e.newState!=='open')return;const top=Math.round($('header').getBoundingClientRect().bottom+6);
@@ -407,10 +269,10 @@ $('#keep').onchange=async e=>{if(!sel)return;keepBusy=true;const want=e.target.c
  try{const r=await fetch('/api/pin',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task:sel,pinned:want})});if(!r.ok)throw 0}
  catch(_){e.target.checked=!want;$('#sub').textContent='could not save the pin'}
  keepBusy=false;loadTasks()};
-// Usage, one line per Antigravity quota group (Gemini models, Claude and GPT models, Argon).
-// A line reads: group name (dimmed), then Session (the 5-hour window) and Week, each with
-// percentage used, reset time ("00:00", or "Fri. 06:00" when not today), time left.
-// The three columns line up across lines; a group without a window leaves its cell empty.
+// Usage, one line per quota group: Antigravity's (Gemini models, Claude and GPT models, Argon), then Codex's.
+// A line reads: group name (dimmed), then Session (the 5-hour window) and Week, each with percentage used,
+// reset time ("00:00", or "Fri. 06:00" when not today), time left. Hovering a group name shows when its
+// source last read it. The three columns line up across lines; a group without a window leaves its cell empty.
 const two=n=>String(n).padStart(2,'0');
 function resets(iso){const t=new Date(iso),now=new Date(),s=Math.max(0,(t-now)/1000);
  const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);
@@ -419,12 +281,14 @@ function resets(iso){const t=new Date(iso),now=new Date(),s=Math.max(0,(t-now)/1
  return `${at} (${d?`${d}d ${h}h`:h?`${h}h${two(m)}`:`${m}m`})`}
 function quota(label,b){const q=el('span');q.append(el('span',null,label),el('b',null,Math.round(100*(1-(b.remaining_fraction??1)))+'%'));
  if(b.reset_time)q.append(el('span',null,resets(b.reset_time)));return q}
-async function loadUsage(){let u;try{u=await (await fetch('/api/usage')).json()}catch(e){return}const box=el('span');box.id='usage';
- const groups=u.groups||[];
- if(!groups.length){box.textContent=u.error?'Usage unavailable':'Reading usage…';$('#chin').replaceChildren(box);return}
- for(const g of groups){const by=w=>(g.buckets||[]).find(b=>b.window===w);
-  box.append(el('span','group',g.name),by('5h')?quota('Session',by('5h')):el('span'),by('weekly')?quota('Week',by('weekly')):el('span'))}
- if(u.at)box.title='Updated '+ago(u.at);$('#chin').replaceChildren(box)}
+async function loadUsage(){let sources;try{sources=await (await fetch('/api/usage')).json()}catch(e){return}
+ if(!Array.isArray(sources))return;const box=el('span');box.id='usage';
+ for(const u of sources)for(const g of u.groups||[]){const by=w=>(g.buckets||[]).find(b=>b.window===w);
+  const name=el('span','group',g.name);if(u.at)name.title=`${u.source}, updated ${ago(u.at)}`;
+  box.append(name,by('5h')?quota('Session',by('5h')):el('span'),by('weekly')?quota('Week',by('weekly')):el('span'))}
+ if(!box.children.length){box.textContent=sources.some(u=>u.error)?'Usage unavailable':'Reading usage…';
+  box.title=sources.filter(u=>u.error).map(u=>`${u.source}: ${u.error}`).join('\n')}
+ $('#chin').replaceChildren(box)}
 loadTasks();loadUsage();setInterval(poll,1500);setInterval(loadTasks,4000);setInterval(loadUsage,30000);
 </script></body></html>"""
 
@@ -433,11 +297,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=7380)
     ap.add_argument("--no-browser", action="store_true")
-    ap.add_argument("--db", help="the broker's state.sqlite3, when the automatic search picks the wrong one")
+    ap.add_argument("--gemini-db", help="the Gemini broker's state.sqlite3, when the automatic search picks the wrong one")
     a = ap.parse_args()
-    if a.db:
-        global DB
-        DB = os.path.abspath(a.db)
     url = f"http://localhost:{a.port}"
     try:
         server = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
@@ -452,9 +313,14 @@ def main():
         if not a.no_browser:
             webbrowser.open(url)
         return 0
-    print(f"Gemini workers viewer at {url} (read-only). Close this window or press Ctrl+C to stop.")
-    print(f"database: {DB}" + ("" if os.path.exists(DB) else "  (missing: start a worker first)"))
-    threading.Thread(target=watch_usage, daemon=True).start()
+    load_sources()
+    print(f"Workers viewer at {url} (read-only). Close this window or press Ctrl+C to stop.")
+    for source in SOURCES.values():
+        source.configure(vars(a))
+        source.start()
+        print(f"{source.NAME}: {source.describe()}")
+    for error in LOAD_ERRORS:
+        print(f"not loaded: {error}")
     if not a.no_browser:
         webbrowser.open(url)
     try:

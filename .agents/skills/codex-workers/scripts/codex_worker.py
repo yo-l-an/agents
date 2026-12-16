@@ -1,9 +1,10 @@
 """Runs one Codex worker turn with `codex exec`, sandboxed to its folder, and prints a JSON summary when the turn ends.
 
-    python codex_worker.py start  WORKDIR BRIEF_FILE        --log-dir DIR [--read-only] [--model M] [--effort E]
-    python codex_worker.py resume WORKDIR SESSION_ID MSG_FILE --log-dir DIR [--read-only] [--model M] [--effort E]
+    python codex_worker.py start  WORKDIR BRIEF_FILE          [--name N] [--read-only] [--model M] [--effort E]
+    python codex_worker.py resume WORKDIR SESSION_ID MSG_FILE [--name N] [--read-only] [--model M] [--effort E]
 
-BRIEF_FILE or MSG_FILE `-` reads the prompt from stdin.
+BRIEF_FILE or MSG_FILE `-` reads the prompt from stdin. Each turn is recorded in ~/.codex-workers/runs (see
+codex_runs.py), where the viewer reads it live.
 
 --read-only: Codex's built-in `:read-only` profile. The worker reads, runs commands that write nothing, and has no
 network.
@@ -30,9 +31,12 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 from pathlib import Path
+
+import codex_runs
 
 PROFILE = "codex-worker"
 FINAL_MESSAGE_TAIL = 4000
@@ -97,17 +101,18 @@ def windows_sandbox(configs):
     return [] if sys.platform != "win32" or chosen else ["-c", 'windows.sandbox="elevated"']
 
 
-def sandbox_git_config(workdir, log_dir, stem):
+def sandbox_git_config(workdir, stem):
     """On Windows, the path of a git config for the sandbox user, to pass as GIT_CONFIG_GLOBAL; None elsewhere.
 
     The `elevated` sandbox runs commands as another Windows user. That user can read neither the user's global git
     config nor their global ignore file, and git refuses a repo it does not own ("unsafe repository"). The file copies
     the user's global settings (user.name and user.email among them), points core.excludesFile at a copy of their
-    global ignore file, and marks WORKDIR's repo safe.
+    global ignore file, and marks WORKDIR's repo safe. The two files are STEM.gitconfig and STEM.gitignore, which the
+    run deletes when it ends. They sit in the run store: the sandbox user cannot read a folder Python's tempfile makes.
     """
     if sys.platform != "win32":
         return None
-    path = log_dir / f"{stem}.gitconfig"
+    path = stem.with_name(stem.name + ".gitconfig")
     path.write_text("", encoding="utf-8")
 
     def config(*args, check=True):
@@ -126,7 +131,7 @@ def sandbox_git_config(workdir, log_dir, stem):
     xdg_config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     excludes = Path(excludes) if excludes else xdg_config / "git" / "ignore"
     if excludes.is_file():
-        copy = log_dir / f"{stem}.gitignore"
+        copy = stem.with_name(stem.name + ".gitignore")
         copy.write_bytes(excludes.read_bytes())
         config("--file", str(path), "--replace-all", "core.excludesFile", copy.as_posix())
 
@@ -153,38 +158,50 @@ def codex_command(args, configs):
     return ["codex", "exec", "resume", args.session_id, "--json", "--ignore-rules", *config]
 
 
-def run_turn(args):
-    if not shutil.which("codex"):
-        raise SystemExit("codex is not on PATH. Install it, or start a new shell if it was installed after this one: "
-                         "see SETUP.md.")
-    args.workdir = Path(args.workdir).resolve()
-    configs = loaded_configs(args.workdir)
-    refuse_legacy_sandbox(configs)
-    prompt = sys.stdin.read() if args.prompt_file == "-" else Path(args.prompt_file).read_text(encoding="utf-8")
+def configured_model(configs):
+    """The model the loaded configs pick, the project's over the user's over the system's."""
+    return next((settings["model"] for _, settings in reversed(configs) if settings.get("model")), None)
 
-    log_dir = Path(args.log_dir)
-    log_dir.mkdir(parents=True, exist_ok=True)
-    # The pid keeps apart the logs of workers started in the same second in one folder, such as parallel reviews.
-    stem = f"{args.workdir.name}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
-    events_path = log_dir / f"{stem}.jsonl"
-    final_path = log_dir / f"{stem}.md"
-    git_config = sandbox_git_config(args.workdir, log_dir, stem)
-    env = {**os.environ, "GIT_CONFIG_GLOBAL": str(git_config)} if git_config else None
 
-    command = [*codex_command(args, configs), "--output-last-message", str(final_path), "-"]
+def previous_name(session_id):
+    """The name the session's earlier runs carry, so a resume keeps it."""
+    return next((run.get("name") for run in reversed(codex_runs.load_runs())
+                 if run.get("session_id") == session_id and run.get("name")), None)
+
+
+def stream_events(process, prompt, events_path, record, record_path):
+    """Sends the prompt, then copies Codex's events to the event log as they come, each stamped with `_ts`.
+    Records the session id as soon as Codex names it, so the viewer groups the run while it is live."""
+    def send_prompt():
+        process.stdin.write(prompt)
+        process.stdin.close()
+
+    threading.Thread(target=send_prompt, daemon=True).start()
     with events_path.open("w", encoding="utf-8") as events:
-        result = subprocess.run(command, cwd=args.workdir, input=prompt, stdout=events, stderr=subprocess.STDOUT,
-                                text=True, encoding="utf-8", shell=sys.platform == "win32", env=env)
+        for line in process.stdout:
+            line = line.rstrip("\r\n")
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                event = {"type": "log", "text": line}  # Codex's own warnings on stderr
+            if not isinstance(event, dict):
+                event = {"type": "log", "text": line}
+            event["_ts"] = time.time()
+            events.write(json.dumps(event) + "\n")
+            events.flush()
+            if event.get("type") == "thread.started" and not record.get("session_id"):
+                record["session_id"] = event.get("thread_id")
+                codex_runs.write_json(record_path, record)
+    return process.wait()
 
-    session_id = getattr(args, "session_id", None)
-    usage = None
-    error = None
-    completed = False
+
+def summarize(events_path):
+    """(session id, turn completed, usage, error) from the event log."""
+    session_id, completed, usage, error = None, False, None, None
     for line in events_path.read_text(encoding="utf-8").splitlines():
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
+        event = json.loads(line)
         kind = event.get("type")
         if kind == "thread.started":
             session_id = event.get("thread_id")
@@ -193,14 +210,61 @@ def run_turn(args):
             usage = event.get("usage")
         elif kind in ("turn.failed", "error"):
             error = event.get("error", {}).get("message") if kind == "turn.failed" else event.get("message")
+    return session_id, completed, usage, error
+
+
+def run_turn(args):
+    if not shutil.which("codex"):
+        raise SystemExit("codex is not on PATH: see TROUBLESHOOTING.md.")
+    args.workdir = Path(args.workdir).resolve()
+    configs = loaded_configs(args.workdir)
+    refuse_legacy_sandbox(configs)
+    prompt = sys.stdin.read() if args.prompt_file == "-" else Path(args.prompt_file).read_text(encoding="utf-8")
+
+    codex_runs.RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    codex_runs.prune()
+    session_id = getattr(args, "session_id", None)
+    # The pid keeps apart the runs of workers started in the same second in one folder, such as parallel reviews.
+    stem = f"{args.workdir.name}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    events_path = codex_runs.RUNS_DIR / f"{stem}.jsonl"
+    final_path = codex_runs.RUNS_DIR / f"{stem}.md"
+    record_path = codex_runs.RUNS_DIR / f"{stem}.json"
+    record = {
+        "session_id": session_id, "command": args.command,
+        "name": args.name or (session_id and previous_name(session_id)) or args.workdir.name,
+        "workdir": str(args.workdir), "mode": "read-only" if args.read_only else "write",
+        "model": args.model or configured_model(configs), "effort": args.effort, "prompt": prompt,
+        "pid": os.getpid(), "status": "running", "started": time.time(),
+    }
+    codex_runs.write_json(record_path, record)
+
+    git_config = sandbox_git_config(args.workdir, codex_runs.RUNS_DIR / stem)
+    try:
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": str(git_config)} if git_config else None
+        command = [*codex_command(args, configs), "--output-last-message", str(final_path), "-"]
+        process = subprocess.Popen(command, cwd=args.workdir, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                                   shell=sys.platform == "win32", env=env)
+        exit_code = stream_events(process, prompt, events_path, record, record_path)
+    finally:
+        for suffix in codex_runs.SANDBOX_GIT_SUFFIXES:
+            (codex_runs.RUNS_DIR / f"{stem}{suffix}").unlink(missing_ok=True)
+
+    named_session, completed, usage, error = summarize(events_path)
+    session_id = session_id or named_session
+    status = "completed" if completed and exit_code == 0 else "failed"
+    head = None if args.read_only else git(args.workdir, "log", "-1", "--format=%h %s")
+    record.update(session_id=session_id, status=status, exit_code=exit_code, error=error, head=head, usage=usage,
+                  ended=time.time())
+    codex_runs.write_json(record_path, record)
 
     final_message = final_path.read_text(encoding="utf-8") if final_path.exists() else ""
     print(json.dumps({
         "session_id": session_id,
-        "status": "completed" if completed and result.returncode == 0 else "failed",
-        "exit_code": result.returncode,
+        "status": status,
+        "exit_code": exit_code,
         "error": error,
-        "head": None if args.read_only else git(args.workdir, "log", "-1", "--format=%h %s"),
+        "head": head,
         "final_message": final_message[-FINAL_MESSAGE_TAIL:],
         "usage": usage,
         "events_log": str(events_path),
@@ -219,7 +283,7 @@ def main():
     resume.add_argument("session_id")
     resume.add_argument("prompt_file", metavar="MSG_FILE")
     for command in (start, resume):
-        command.add_argument("--log-dir", required=True)
+        command.add_argument("--name", help="the worker's name in the viewer (default: the workdir's folder name)")
         command.add_argument("--read-only", action="store_true")
         command.add_argument("--model")
         command.add_argument("--effort", choices=["low", "medium", "high", "xhigh"])
