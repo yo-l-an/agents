@@ -1,23 +1,19 @@
 """The Codex workers, for the shared viewer (.agents/shared/viewer.py). Read-only, but for the pin list.
 
 Reads the run store (codex_runs.py) and turns Codex's `exec --json` events into the viewer's events. The account's
-usage comes from the newest `token_count` event in Codex's own session files (~/.codex/sessions), which record the
-rate limits with every model call: reading them costs no quota, and shows the usage as of the last Codex call.
+usage comes from codex_runs.rate_limits().
 """
 import json
 import re
 from datetime import datetime, timezone
-from pathlib import Path
 
 import codex_runs
 
 NAME = "Codex"
-SESSIONS_DIR = Path.home() / ".codex" / "sessions"
 OUTPUT_TAIL = 4000
 # Codex runs every command through a shell: the viewer shows the command without that wrapper.
 SHELL_WRAPPER = re.compile(r'^"?[^"]*?(?:powershell|pwsh|cmd|bash|zsh|sh)(?:\.exe)?"?\s+(?:-NoProfile\s+)?'
                            r'(?:-Command|-lc|-c|/d /c|/c)\s+', re.IGNORECASE)
-WINDOWS = {300: "5h", 10080: "weekly"}  # rate-limit window minutes, as the viewer names them
 
 
 def configure(options):
@@ -160,45 +156,17 @@ def events(task, after):
     return out
 
 
-def newest_rate_limits():
-    """(rate_limits, unix time) from the newest Codex session file that has them, or (None, None)."""
-    files = sorted(SESSIONS_DIR.glob("*/*/*/*.jsonl"), key=lambda path: path.stat().st_mtime, reverse=True)
-    for path in files[:20]:
-        try:
-            lines = path.read_text(encoding="utf-8").splitlines()
-        except OSError:
-            continue
-        for line in reversed(lines):
-            if '"rate_limits"' not in line:
-                continue
-            try:
-                entry = json.loads(line)
-            except ValueError:
-                continue
-            limits = (entry.get("payload") or {}).get("rate_limits")
-            if limits:
-                at = datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")).timestamp()
-                return limits, at
-    return None, None
-
-
 def usage():
     try:
-        limits, at = newest_rate_limits()
+        windows, at = codex_runs.rate_limits()
     except OSError as exc:
         return {"groups": None, "error": str(exc), "at": None}
-    if not limits:
+    if not windows:
         return {"groups": None, "error": "no Codex usage recorded yet", "at": None}
-    buckets = []
-    for window in (limits.get("primary"), limits.get("secondary")):
-        if not window:
-            continue
-        reset = window.get("resets_at")
-        buckets.append({
-            "window": WINDOWS.get(window.get("window_minutes"), f"{window.get('window_minutes')}m"),
-            "remaining_fraction": 1 - (window.get("used_percent") or 0) / 100,
-            "reset_time": datetime.fromtimestamp(reset, timezone.utc).isoformat() if reset else None,
-        })
+    buckets = [{"window": window["window"],
+                "remaining_fraction": 1 - window["used_percent"] / 100,
+                "reset_time": datetime.fromtimestamp(window["resets_at"], timezone.utc).isoformat()
+                if window["resets_at"] else None} for window in windows]
     return {"groups": [{"name": NAME, "buckets": buckets}], "error": None, "at": at}
 
 

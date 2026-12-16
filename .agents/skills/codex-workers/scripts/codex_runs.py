@@ -15,6 +15,7 @@ import json
 import os
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 HOME_DIR = Path.home() / ".codex-workers"
@@ -27,6 +28,9 @@ RETENTION_DAYS = 7
 # a crash.
 SANDBOX_GIT_SUFFIXES = (".gitconfig", ".gitignore")
 RUN_SUFFIXES = (".json", ".jsonl", ".md", *SANDBOX_GIT_SUFFIXES)
+# Codex's own record of every session, where it notes the account's rate limits with each model call.
+SESSIONS_DIR = Path.home() / ".codex" / "sessions"
+WINDOWS = {300: "5h", 10080: "weekly"}  # rate-limit window lengths in minutes, by name
 
 
 def write_json(path, value):
@@ -109,3 +113,30 @@ def prune(days=RETENTION_DAYS):
         for run in runs:
             for suffix in RUN_SUFFIXES:
                 (RUNS_DIR / f"{run['stem']}{suffix}").unlink(missing_ok=True)
+
+
+def rate_limits(files_to_scan=20):
+    """The account's rate-limit windows, from the newest Codex session file that records them, and when they were
+    recorded: ([{"window", "used_percent", "resets_at"}], unix time), or ([], None). Reading them costs no quota; they
+    are as fresh as the last Codex call. Entries for other limits, such as `premium`, carry no window: skipped."""
+    files = sorted(SESSIONS_DIR.glob("*/*/*/*.jsonl"), key=lambda path: path.stat().st_mtime, reverse=True)
+    for path in files[:files_to_scan]:
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in reversed(lines):
+            if '"rate_limits"' not in line:
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            limits = (entry.get("payload") or {}).get("rate_limits") or {}
+            windows = [window for window in (limits.get("primary"), limits.get("secondary")) if window]
+            if windows:
+                at = datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")).timestamp()
+                return [{"window": WINDOWS.get(window.get("window_minutes"), f"{window.get('window_minutes')}m"),
+                         "used_percent": window.get("used_percent") or 0,
+                         "resets_at": window.get("resets_at")} for window in windows], at
+    return [], None

@@ -2,9 +2,11 @@
 
     python codex_worker.py start  WORKDIR BRIEF_FILE          [--name N] [--read-only] [--model M] [--effort E]
     python codex_worker.py resume WORKDIR SESSION_ID MSG_FILE [--name N] [--read-only] [--model M] [--effort E]
+    python codex_worker.py usage
+    python codex_worker.py wait-reset [--window 5h|weekly]
 
 BRIEF_FILE or MSG_FILE `-` reads the prompt from stdin. Each turn is recorded in ~/.codex-workers/runs (see
-codex_runs.py), where the viewer reads it live.
+codex_runs.py).
 
 --read-only: Codex's built-in `:read-only` profile. The worker reads, runs commands that write nothing, and has no
 network.
@@ -22,8 +24,11 @@ On Windows the script pins the `elevated` sandbox, unless a config picks one, so
 instead of falling back to the weaker `unelevated` sandbox. That sandbox runs commands as another Windows user, so
 the script also hands git a config of its own, through GIT_CONFIG_GLOBAL: see sandbox_git_config.
 
-Prints one JSON line: session_id, status (completed or failed), error, head, final_message (its last 4000
-characters), usage, and the paths of the event log and the full final message.
+`start` and `resume` print one JSON line: session_id, status (completed or failed), error, head, final_message (its
+last 4000 characters), usage, and the paths of the event log and the full final message.
+
+`usage` prints the account's rate-limit windows (5h and weekly): the percentage used and the reset time, as of the last
+Codex call. `wait-reset` sleeps until a window resets, the fullest by default. Neither spends quota.
 """
 import argparse
 import json
@@ -34,6 +39,7 @@ import sys
 import threading
 import time
 import tomllib
+from datetime import datetime
 from pathlib import Path
 
 import codex_runs
@@ -272,6 +278,40 @@ def run_turn(args):
     }))
 
 
+def local_time(timestamp):
+    return datetime.fromtimestamp(timestamp).astimezone().isoformat(timespec="minutes") if timestamp else None
+
+
+def show_usage(args):
+    """Prints the account's rate-limit windows: how much each has used, and when it resets."""
+    windows, at = codex_runs.rate_limits()
+    now = time.time()
+    print(json.dumps({
+        "windows": [{"window": window["window"], "used_percent": window["used_percent"],
+                     "resets_at": local_time(window["resets_at"]),
+                     "resets_in_hours": round(max(0, window["resets_at"] - now) / 3600, 1)
+                     if window["resets_at"] else None} for window in windows],
+        "recorded_at": local_time(at),
+        "error": None if windows else "no Codex usage recorded yet",
+    }))
+
+
+def wait_reset(args):
+    """Sleeps until a rate-limit window resets: the one named, or the fullest. The windows Codex last recorded give the
+    reset time, so the wait spends no quota."""
+    windows, _ = codex_runs.rate_limits()
+    chosen = [window for window in windows if window["window"] == args.window] if args.window else \
+        sorted(windows, key=lambda window: window["used_percent"], reverse=True)[:1]
+    if not chosen or not chosen[0]["resets_at"]:
+        raise SystemExit(f"no reset time recorded for the {args.window or 'fullest'} window")
+    window, started = chosen[0], time.time()
+    resume_at = window["resets_at"] + 60  # a minute past the reset, so the first call lands in the new window
+    while (left := resume_at - time.time()) > 0:
+        time.sleep(min(left, 900))
+    print(json.dumps({"result": "reset", "window": window["window"],
+                      "waited_minutes": round((time.time() - started) / 60)}))
+
+
 def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
@@ -287,7 +327,13 @@ def main():
         command.add_argument("--read-only", action="store_true")
         command.add_argument("--model")
         command.add_argument("--effort", choices=["low", "medium", "high", "xhigh"])
-    run_turn(parser.parse_args())
+        command.set_defaults(handler=run_turn)
+    commands.add_parser("usage").set_defaults(handler=show_usage)
+    wait = commands.add_parser("wait-reset")
+    wait.add_argument("--window", choices=sorted(codex_runs.WINDOWS.values()), help="default: the fullest window")
+    wait.set_defaults(handler=wait_reset)
+    args = parser.parse_args()
+    args.handler(args)
 
 
 if __name__ == "__main__":
