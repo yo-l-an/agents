@@ -27,6 +27,7 @@ characters), usage, and the paths of the event log and the full final message.
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -153,6 +154,9 @@ def codex_command(args, configs):
 
 
 def run_turn(args):
+    if not shutil.which("codex"):
+        raise SystemExit("codex is not on PATH. Install it, or start a new shell if it was installed after this one: "
+                         "see SETUP.md.")
     args.workdir = Path(args.workdir).resolve()
     configs = loaded_configs(args.workdir)
     refuse_legacy_sandbox(configs)
@@ -160,7 +164,8 @@ def run_turn(args):
 
     log_dir = Path(args.log_dir)
     log_dir.mkdir(parents=True, exist_ok=True)
-    stem = f"{args.workdir.name}-{time.strftime('%Y%m%d-%H%M%S')}"
+    # The pid keeps apart the logs of workers started in the same second in one folder, such as parallel reviews.
+    stem = f"{args.workdir.name}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     events_path = log_dir / f"{stem}.jsonl"
     final_path = log_dir / f"{stem}.md"
     git_config = sandbox_git_config(args.workdir, log_dir, stem)

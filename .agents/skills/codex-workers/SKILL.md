@@ -9,7 +9,7 @@ You are the **lead**: you brief each **worker**, leave it alone while it works, 
 
 A worker either **writes** (steps 1 to 5) or only **reads** ([Read-only work](#read-only-work), at the end).
 
-Placeholders: `<skill>` is this file's folder. `<python>` is Python 3.11+: `python3` on macOS and Linux, `py -3` on Windows. `<repo>` is the main checkout. `<workdir>` is a worker's folder: its worktree, or `<repo>`. `<log-dir>` is `<scratchpad>/codex-workers`.
+Placeholders: `<skill>` is this file's folder. `<python>` is Python 3.11+: `python3` on macOS and Linux, `py -3` on Windows. `<repo>` is the main checkout. `<workdir>` is a worker's folder: its worktree, or `<repo>`. `<log-dir>` is `<scratchpad>/codex-workers`. On Windows, write every path as `C:/...`: Git Bash leaves a `/c/...` path unconverted when it holds a `'`, and Python then cannot find it.
 
 ## Sandbox
 
@@ -34,7 +34,7 @@ A worker starts **cold**: it sees none of this conversation. Write each brief to
 - **Goal**: one sentence, and the done-when criteria that prove it.
 - **Context**: file paths, conventions, decisions already made, and the project's hard rules. Tell it to read the project's `CLAUDE.md` or `AGENTS.md` first.
 - **Scope**: the files and folders it owns. With parallel workers, also name the files the others edit, so it keeps out of them.
-- **Environment**: "You have no network: install nothing." In the main checkout, add: "The user commits on this branch too. Stay on the branch. Stage and commit only your own files, by path, never with `git add -A` or `git add .`. A test that fails in a file outside your scope may be someone else's work in progress: report it, leave it."
+- **Environment**: "You have no network: install nothing." On Windows, add: "Run Python as `python`: inside your sandbox, `py` finds no Python." In the main checkout, add: "The user commits on this branch too. Stay on the branch. Stage and commit only your own files, by path, never with `git add -A` or `git add .`. A test that fails in a file outside your scope may be someone else's work in progress: report it, leave it."
 - **Test**: the tests, typecheck, lint and formatter runs that prove the work, taken from the project's scripts, minus those that need the network or a shared service.
 - **Autonomy**: "Work to the end in one turn, without asking. End the turn only when everything is committed and the tests pass, or when you are blocked, and then say why. Where a choice is open, take the conservative option and record it in the commit message."
 - **Commit policy**, written out in full. The first source that speaks wins: the user's request; the project's commit rules (`CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`, and the house style in `git log -10 --format=%s`); else one commit per milestone, each message giving what changed, why, and the test results. Close with: "Add commits on top only. A fix to an earlier commit goes in a new commit that names the commit it belongs to; the lead folds it."
@@ -49,7 +49,7 @@ Start each worker with the Bash tool, `run_in_background: true`:
 <python> <skill>/scripts/codex_worker.py start <workdir> <brief-file> --log-dir <log-dir>
 ```
 
-You are notified when its turn ends; until then, stay idle or do other work. Its output is one JSON line: keep its `session_id`. A `failed` status whose `error` names a usage limit means the Codex quota ran out: tell the user, and resume the worker once it resets.
+You are notified once per worker, when its turn ends. Nothing reaches you before that: the worker never asks for approval, and its progress goes to the event log, not to you. Until then, stay idle or do other work: never read the output file or the event log of a worker still running. Its output is one JSON line: keep its `session_id`. With several workers, review each as its notification arrives. A `failed` status whose `error` names a usage limit means the Codex quota ran out: tell the user, and resume the worker once it resets.
 
 ## 3. Review
 
@@ -78,7 +78,7 @@ For each worker, report its commits as landed (hash and subject), what you check
 
 ## Read-only work
 
-For a review, an investigation or a second opinion, pass `--read-only` to `start` and `resume`: Codex's built-in `:read-only` profile lets the worker read and run commands that write nothing. It needs no layout, base or land. Brief it with the goal, the context, what to look at (files, a diff, a base), and the shape of the answer: findings with file and line, most severe first. A short question runs in the foreground, the prompt on stdin:
+For a review, an investigation or a second opinion, pass `--read-only` to `start` and `resume`: Codex's built-in `:read-only` profile lets the worker read and run commands that write nothing. It needs no layout, base or land. Brief it with the goal, the context, what to look at (files, a diff, a base), and the shape of the answer: findings with file and line, most severe first. A short question runs in the foreground, the prompt on stdin, with the Bash tool's `timeout` at 600000 (a turn often outlasts the 2-minute default):
 
 ```bash
 <python> <skill>/scripts/codex_worker.py start <repo> - --read-only --log-dir <log-dir> <<'EOF'
