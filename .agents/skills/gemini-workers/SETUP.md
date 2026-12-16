@@ -1,5 +1,7 @@
 # Gemini workers: setup
 
+Install and maintain this skill on a machine: the server, agy's rules, the gate. A lead using the skill never needs this file: problems during a run are in TROUBLESHOOTING.md.
+
 In this file, `<python>` is `py -3` on Windows and `python3` on macOS and Linux, and `<skill>` is this skill's folder (usually `~/.claude/skills/gemini-workers`).
 
 ## Install
@@ -70,7 +72,7 @@ The variable reaches a broker only through the `serve` process that started it. 
 | `setup/check-rules.py` | an offline test of the deny rules |
 | `setup/check-gate.py` | an offline test of the waiter's gate (`scripts/wait.py`) |
 | `scripts/broker.py` | where the server and its state are on this machine, for the other scripts |
-| `scripts/viewer.cmd`, `scripts/viewer.command`, `scripts/viewer.py` | the user's live view of every worker. Not started by setup and never runs on its own: the user double-clicks `viewer.cmd` (Windows) or `viewer.command` (macOS), or runs `<python> viewer.py`. It opens `http://localhost:7380` in the browser and serves it until its window is closed. Workers are picked from a dropdown, with finished ones (`closed`, `archived`, `interrupted`) folded under "Finished". Thinking and messages show in full; the tool calls and edits between them fold into one collapsed group each, and only the current group is open. It reads the broker's database read-only, so it never touches a worker, and the lead has no part in it. A bar at the bottom shows the Gemini models' usage as `Session 59% 00:00 (1h01)   Week 94% Fri. 06:00 (4d 7h)`: percentage used, reset time and time left, for the 5-hour window and the week. Hovering it shows when it last updated. It is read with `agy -p /usage` every 2 minutes (a slash command: no model call, no saved conversation). Its one write is the pin list: "do not delete after 7 days" pins a worker (📌 in the list) in `~/.gemini-workers/pinned.json`. `--db <path>` overrides the database it finds; `--port <free port>` when 7380 is taken. |
+| `scripts/viewer_source.py` | the Gemini workers in the shared viewer (`.agents/shared/viewer.py`, started with guide-workers' `scripts/viewer.cmd` or `viewer.command`). It reads the broker's database read-only, so it never touches a worker. The Gemini usage at the bottom is read with `agy -p /usage` every 2 minutes (a slash command: no model call, no saved conversation). Its one write is the pin list: "do not delete after 7 days" pins a worker (📌 in the list) in `~/.gemini-workers/pinned.json`. The viewer's `--gemini-db <path>` overrides the database it finds. |
 | `scripts/prune.py` | retention: deletes the broker's record (transcript and events) of every worker that is not active, not pinned, and whose last message is more than 7 days old, through `agy_close` `forget`. `wait.py` starts it, detached, on each run. `--dry-run` lists what it would delete; `--days` changes the age. Antigravity's own copy in `~/.gemini/antigravity-cli/conversations` stays. |
 
 Running workers keep the rules they started with. New workers, or ones reopened after an idle close, get the new rules.
