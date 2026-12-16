@@ -45,7 +45,7 @@ Done when the JSON line has `"status": "completed"` and `"head"` names `add hell
 
 ## What the sandbox allows
 
-The script passes a `codex-worker` [permission profile](https://developers.openai.com/codex/permissions) on the command line, built on Codex's `:workspace` profile, or Codex's `:read-only` profile with `--read-only`. Tested with Codex CLI 0.178 and git 2.55 on macOS:
+The script passes a `codex-worker` [permission profile](https://developers.openai.com/codex/permissions) on the command line, built on Codex's `:workspace` profile, or Codex's `:read-only` profile with `--read-only`. Tested with Codex CLI 0.178 and git 2.55 on macOS, and with Codex CLI 0.178 and git 2.36 on Windows 10 (`elevated` sandbox):
 
 | Action | Write mode | `--read-only` |
 |---|---|---|
@@ -67,6 +67,10 @@ Codex sandboxes Windows with one of three implementations. MXC needs Windows 11 
 2. Probe it: `codex -c windows.sandbox=elevated sandbox --permission-profile :workspace -- cmd.exe /d /c echo SANDBOX_OK` prints `SANDBOX_OK`.
 3. Run Verify. It is what proves the table above on this machine.
 
+The `elevated` sandbox runs commands as another Windows user, `codexsandboxoffline`. That user cannot read the user's profile files, `~/.gitconfig` among them, and git refuses a repo that user does not own. So on Windows the script writes a git config next to each event log and passes it as `GIT_CONFIG_GLOBAL`: a copy of the user's global git settings, `core.excludesFile` pointing at a copy of their global ignore file, and `safe.directory` for the worker's repo.
+
+The `elevated` sandbox protects a read-only path by creating it when it is missing. So a run may leave an empty `.claude` folder in the worker's folder and an empty `.git/modules` folder, both inert. A worktree's empty `config.worktree` file is made by the script, because the sandbox would make it a folder.
+
 Done when Verify passes. When the user's machine policy blocks the `elevated` setup, `unelevated` is their call: it may refuse the profile's split `.git` rules, which leaves read-only work usable and commits blocked.
 
 ## Troubleshooting
@@ -79,4 +83,5 @@ Each case gives what you see, then the fix. After a fix, run Verify again.
 - **`status` is `failed` and `error` names the permission profile, `default_permissions`, or a write rule the runtime cannot enforce.** Permission profiles are beta, so a Codex update can change them. Compare `permission_profile()` in `scripts/codex_worker.py` with the [permissions reference](https://developers.openai.com/codex/permissions), fix the profile, and run Verify.
 - **`status` is `failed` for another reason.** The last `turn.failed` or `error` event in the event log (`events_log` in the JSON line) names the cause.
 - **A commit fails with `index.lock`, `HEAD.lock` or `Operation not permitted` under `.git`.** The worker's git folder is outside what the profile makes writable. Compare `git rev-parse --path-format=absolute --git-dir --git-common-dir` in the worker's folder with the paths `permission_profile()` writes. A submodule's git folder sits in `.git/modules`, which stays read-only: commit submodule changes yourself.
+- **On Windows, git fails with `unsafe repository (owned by someone else)`, or a commit asks who you are.** The worker's git did not get the config the script writes (see [Windows](#windows)). Check that `sandbox_git_config()` in `scripts/codex_worker.py` still runs, and that its `.gitconfig` in the log folder holds `safe.directory` for the worker's folder and `user.name`. A git older than 2.32 ignores `GIT_CONFIG_GLOBAL`: update git.
 - **The event log holds `error` items about `[features].multi_agent`.** Codex warns about a deprecated key in the user's `~/.codex/config.toml`. They are harmless: the script ignores them.

@@ -18,7 +18,8 @@ command outside the sandbox, network and all, without asking.
 
 Codex ignores permission profiles when a loaded config sets `sandbox_mode`, so the script refuses to start then.
 On Windows the script pins the `elevated` sandbox, unless a config picks one, so a machine without its setup fails
-instead of falling back to the weaker `unelevated` sandbox.
+instead of falling back to the weaker `unelevated` sandbox. That sandbox runs commands as another Windows user, so
+the script also hands git a config of its own, through GIT_CONFIG_GLOBAL: see sandbox_git_config.
 
 Prints one JSON line: session_id, status (completed or failed), error, head, final_message (its last 4000
 characters), usage, and the paths of the event log and the full final message.
@@ -69,14 +70,20 @@ def toml_table(entries):
 def permission_profile(workdir):
     git_dir, common_dir = git(workdir, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir").splitlines()
     write_except = lambda read_only: toml_table({".": '"write"', **{name: '"read"' for name in read_only}})
-    filesystem = {
+    # The Windows sandbox creates a read-only path that does not exist, so a .git/... path under a worktree's .git file
+    # fails every command. A worktree's .git file stays read-only, as :workspace keeps it.
+    roots = {".claude": '"read"'}
+    if (Path(workdir) / ".git").is_dir():
         # The main checkout's .git, which :workspace keeps read-only.
-        ":workspace_roots": toml_table({".git": '"write"', **{f".git/{name}": '"read"' for name in GIT_READ_ONLY},
-                                        ".claude": '"read"'}),
+        roots.update({".git": '"write"', **{f".git/{name}": '"read"' for name in GIT_READ_ONLY}})
+    filesystem = {
+        ":workspace_roots": toml_table(roots),
         # A linked worktree's shared git folder, and its own one, which :workspace also keeps read-only.
         common_dir: write_except(GIT_READ_ONLY),
     }
     if Path(git_dir).resolve() != Path(common_dir).resolve():
+        # An empty config.worktree is inert. Made here, it stays a file: the Windows sandbox would make it a folder.
+        (Path(git_dir) / "config.worktree").touch()
         filesystem[git_dir] = write_except(["config.worktree"])
     profile = toml_table({"extends": '":workspace"', "filesystem": toml_table(filesystem)})
     return f"permissions={toml_table({PROFILE: profile})}"
@@ -87,6 +94,47 @@ def windows_sandbox(configs):
     chosen = any(settings.get("windows", {}).get("sandbox") or settings.get("features", {}).get("prefer_mxc")
                  for _, settings in configs)
     return [] if sys.platform != "win32" or chosen else ["-c", 'windows.sandbox="elevated"']
+
+
+def sandbox_git_config(workdir, log_dir, stem):
+    """On Windows, the path of a git config for the sandbox user, to pass as GIT_CONFIG_GLOBAL; None elsewhere.
+
+    The `elevated` sandbox runs commands as another Windows user. That user can read neither the user's global git
+    config nor their global ignore file, and git refuses a repo it does not own ("unsafe repository"). The file copies
+    the user's global settings (user.name and user.email among them), points core.excludesFile at a copy of their
+    global ignore file, and marks WORKDIR's repo safe.
+    """
+    if sys.platform != "win32":
+        return None
+    path = log_dir / f"{stem}.gitconfig"
+    path.write_text("", encoding="utf-8")
+
+    def config(*args, check=True):
+        out = subprocess.run(["git", "config", *args], capture_output=True, text=True, encoding="utf-8")
+        if check and out.returncode != 0:
+            raise SystemExit(f"git config {' '.join(args)}: {out.stderr.strip()}")
+        return out.stdout
+
+    # --includes expands include.path and includeIf, so the copy needs neither: their files are unreadable too.
+    for entry in filter(None, config("--global", "--list", "--includes", "-z", check=False).split("\0")):
+        key, newline, value = entry.partition("\n")
+        if not key.lower().startswith(("include.", "includeif.")):
+            config("--file", str(path), "--add", key, value if newline else "true")  # a bare key means true
+
+    excludes = config("--global", "--includes", "--path", "--get", "core.excludesFile", check=False).strip()
+    xdg_config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    excludes = Path(excludes) if excludes else xdg_config / "git" / "ignore"
+    if excludes.is_file():
+        copy = log_dir / f"{stem}.gitignore"
+        copy.write_bytes(excludes.read_bytes())
+        config("--file", str(path), "--replace-all", "core.excludesFile", copy.as_posix())
+
+    repo = subprocess.run(["git", "-C", str(workdir), "rev-parse", "--path-format=absolute", "--show-toplevel",
+                           "--git-dir", "--git-common-dir"], capture_output=True, text=True, encoding="utf-8")
+    if repo.returncode == 0:
+        for folder in dict.fromkeys(repo.stdout.splitlines()):
+            config("--file", str(path), "--add", "safe.directory", folder)
+    return path
 
 
 def codex_command(args, configs):
@@ -115,11 +163,13 @@ def run_turn(args):
     stem = f"{args.workdir.name}-{time.strftime('%Y%m%d-%H%M%S')}"
     events_path = log_dir / f"{stem}.jsonl"
     final_path = log_dir / f"{stem}.md"
+    git_config = sandbox_git_config(args.workdir, log_dir, stem)
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": str(git_config)} if git_config else None
 
     command = [*codex_command(args, configs), "--output-last-message", str(final_path), "-"]
     with events_path.open("w", encoding="utf-8") as events:
         result = subprocess.run(command, cwd=args.workdir, input=prompt, stdout=events, stderr=subprocess.STDOUT,
-                                text=True, encoding="utf-8", shell=sys.platform == "win32")
+                                text=True, encoding="utf-8", shell=sys.platform == "win32", env=env)
 
     session_id = getattr(args, "session_id", None)
     usage = None
