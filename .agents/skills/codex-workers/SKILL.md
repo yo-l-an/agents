@@ -1,6 +1,6 @@
 ---
 name: codex-workers
-description: Codex workers, sandboxed, that edit and commit code or only read. Use when the user asks for Codex for any task: code changes, a review, an investigation, a second opinion.
+description: Codex workers, sandboxed, that edit and commit code or only read. Use when the user asks for Codex for any task (code changes, a review, an investigation, a second opinion).
 ---
 
 # Codex workers
