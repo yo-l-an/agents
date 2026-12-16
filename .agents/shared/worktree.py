@@ -5,8 +5,9 @@
 
 create   adds a worktree and a branch NAME from BASE for each name; prints {name: path} as JSON.
 cleanup  deletes each worktree folder (long node_modules paths included, where `git worktree remove` fails on
-         Windows), prunes git's records, and deletes the branch. It refuses a branch with a commit whose change is not
-         in --into (default: the repo's current branch; cherry-picked commits count as in), unless --force.
+         Windows), prunes git's records, and deletes the branch. It refuses a branch with a change not in --into
+         (default: the repo's current branch), unless --force. A branch is in when each of its commits was
+         cherry-picked, or when every file it changed matches --into, as after a fold.
          It removes `<repo>-wt` once empty.
 """
 import argparse
@@ -54,13 +55,25 @@ def create(a):
     print(json.dumps(made, indent=1))
 
 
+def unlanded(root, into, name):
+    """NAME's commits whose change is not in INTO. Empty when each was cherry-picked, or when every file NAME changed
+    matches INTO: a fold merges commits into new ones that no single commit of NAME matches."""
+    unmerged = [l for l in git(root, "cherry", into, name).splitlines() if l.startswith("+")]
+    if not unmerged:
+        return []
+    base = git(root, "merge-base", into, name)
+    files = [f for f in git(root, "diff", "--name-only", "--no-renames", "-z", base, name).split("\0") if f]
+    same = subprocess.run(["git", "-C", str(root), "diff", "--quiet", into, name, "--", *files]).returncode == 0
+    return [] if same else unmerged
+
+
 def cleanup(a):
     root = root_of(a.repo)
     into = a.into or git(root, "branch", "--show-current")
     report = {}
     for name in a.names:
         exists = git(root, "branch", "--list", name)
-        unmerged = [l for l in git(root, "cherry", into, name).splitlines() if l.startswith("+")] if exists else []
+        unmerged = unlanded(root, into, name) if exists else []
         if unmerged and not a.force:
             report[name] = f"kept: {len(unmerged)} commit(s) not in {into} (use --force to drop them)"
             continue
