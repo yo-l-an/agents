@@ -23,10 +23,10 @@ Thinking models are the default: they suit briefs that state goals. A small mode
 
 ## Layout
 
-Pick one per run, and name it in every brief. The user's request or the project's guidelines decide first. Otherwise: the main checkout for one worker, or for workers that run one after another; worktrees for workers that run at the same time.
+Pick one per run, and name it in every brief. The user's request or the project's guidelines decide first. Otherwise: the main checkout for one worker, for workers that run one after another, and for work the worker must see running on a local site; worktrees for workers that run at the same time.
 
 - **Main checkout**: workers commit on the current branch, beside the user's commits, with dependencies, untracked local files and shared services in place. One worker at a time.
-- **Worktrees**: `<python> <guide>/scripts/worktree.py create <repo> <base-branch> <name> ...` makes `<repo>-wt/<name>` on branch `<name>`, one per worker. Each worker builds and tests alone. The price: a fresh worktree lacks the installed dependencies and the untracked local files (`node_modules`, `vendor/`, `.env`); a shared local service (a Docker site, a running dev server) still serves the main checkout; and the commits need a land step.
+- **Worktrees**: `<python> <guide>/scripts/worktree.py create <repo> <base-branch> <name> ...` makes `<repo>-wt/<name>` on branch `<name>`, one per worker. Each worker builds and tests alone. The price: a fresh worktree lacks the installed dependencies and the untracked local files (`node_modules`, `vendor/`, `.env`); a **local site** (a Docker site, a running dev server) serves the folder it was started from, usually the main checkout; and the commits need a land step.
 
 ## 1. Brief
 
@@ -36,9 +36,10 @@ A worker starts **cold**: it knows only its brief. Write the **what** and the **
 - **Context**: file paths, conventions, decisions already made and why, and the project's hard rules (names it must never write, files it must never format). Tell it to read the project's `CLAUDE.md` or `AGENTS.md` first.
 - **Scope**: the files and folders it owns. With parallel workers, also the files the others own, so it keeps to its own.
 - **Environment**, by layout, plus the lines the backend adds:
-  - Worktrees: what the worktree lacks, and how the worker gets it, as the backend allows. Tests against a shared service check the main checkout's old code: they are the lead's, after landing.
+  - Worktrees: what the worktree lacks, and how the worker gets it, as the backend allows. A worker that must test on a local site needs a copy serving its worktree: start one on its own port, or the site's tests are the lead's, after landing.
+  - Local sites and services: the URLs the worker can use, and the controls it lacks. Where the backend keeps a service's controls from the worker (Docker, a server that must outlive one command), you run them: before the worker starts, or when its final message asks.
   - Main checkout: "The user and earlier workers commit on this branch too. Stay on the branch. Stage and commit your own files by path, never with `git add -A` or `git add .`. A test that fails in a file outside your scope may be someone else's work in progress: report it, leave it." Keep commands that rewrite many files (formatters, codegen run with write) on the worker's own paths.
-- **Test**: the tests, typecheck, lint and formatter runs that prove the work, from the project's scripts (`package.json`, `composer.json`, `pyproject.toml`), minus the ones the backend cannot run.
+- **Test**: the tests, typecheck, lint and formatter runs that prove the work, from the project's scripts (`package.json`, `composer.json`, `pyproject.toml`), local site tests included, minus the ones the backend cannot run.
 - **Autonomy**: "Work to the end in one turn, without asking. Wait for long commands inside the turn. End the turn when everything is committed and the tests pass, or when you are blocked, and then say why. The approach is yours: when you see a better route than the one suggested, or hit a limit the brief did not foresee, take the route you judge best within the goal and the constraints, and record it and why in the commit message. Where a requirement itself is ambiguous, take the reading closest to the goal and record it too."
 - **Commit policy**, written out in full. The first source that speaks wins:
   1. **The user's request**, such as "one commit per component", "don't commit", or "squash at the end".

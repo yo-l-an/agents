@@ -11,9 +11,10 @@ Load **guide-workers** first: it is the workflow, and this file is its **backend
 
 ## Sandbox
 
-The worker edits files in `<workdir>` and the temp folders, and commits, all without approval: nothing reaches you before its turn ends. Three things stay yours:
+The worker edits files in `<workdir>` and the temp folders, commits, and reaches the machine's own services on `localhost`, all without approval: nothing reaches you before its turn ends. Four things stay yours:
 
-- **Network**: the worker is offline. Install a worktree's dependencies before its worker starts.
+- **Internet**: the worker has none. Install a worktree's dependencies before its worker starts.
+- **Docker**: the worker reaches a container's published ports through `localhost`, and cannot run `docker` itself: control of Docker is control of the whole machine. Run the Docker steps a task needs (start, restart, logs, `docker compose exec`) yourself, before the worker starts or when its final message asks.
 - **Protected files**: `.git/hooks`, `.git/config`, `.git/info`, `.git/modules`, and the `.claude`, `.codex` and `.agents` folders are read-only, because a change there would run outside the sandbox later. Make those edits yourself.
 - **Outside `<workdir>`**: read-only, including the main checkout when the worker is in a worktree.
 
@@ -25,8 +26,8 @@ The worker edits files in `<workdir>` and the temp folders, and commits, all wit
 
 ## 1. Brief: what to add
 
-- **Environment**: "You are offline: work with what is installed." On Windows, add: "Run Python as `python`: inside your sandbox, `py` finds no Python."
-- **Test**: only runs that work offline and without a shared service.
+- **Environment**: "You have no internet: work with what is installed. The local sites and services on `localhost` are yours to use: <their URLs>. You cannot run `docker`: name the Docker steps you need in your final message. A server you start yourself lives only as long as the command that started it: start it, test, and stop it in one command (Playwright's `webServer`, or a script)." On Windows, add: "Run Python as `python`: inside your sandbox, `py` finds no Python."
+- **Test**: the local site and service tests included; leave out only the runs that need the internet.
 
 Write each brief to a file in the scratchpad.
 
