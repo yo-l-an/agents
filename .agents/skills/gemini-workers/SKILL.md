@@ -23,6 +23,16 @@ Load every `mcp__antigravity__agy_*` tool with one ToolSearch call: `"+antigravi
   - Main checkout: the broker enforces one worker at a time. It reserves a worker's folder while its turn runs, a prompt waits, or its background work or subagents may still run, and answers any other task in that folder, or in one inside or around it, with `workspace_busy`. Follow-ups to the same worker pass. Start the next worker once the previous one has settled.
 - **`request_id`**: fresh for every call that changes something; reuse one only to retry the identical call.
 
+## Quota
+
+The guide-workers [Quota](../guide-workers/SKILL.md#quota) rules, with these tools:
+
+- **Read**: `agy_usage` (no quota): the Gemini models' `5h` and `weekly` buckets, each with `remaining_fraction` and `reset_time`.
+- **Stop**: the waiter exits `quota`; `agy_start` or `agy_send` fails with `quota_exhausted` or `rate_limited`; or a turn ends `completed` minutes in with agy's notice as its last text ("⚠ Individual quota reached … Resets in 3h28m"), which is no finished work. The bucket under 1% in `agy_usage` is the window that stopped.
+- **Wait**: in the background, at no cost: `<python> <skill>/scripts/quota_wait.py [--min-wait 120]`, which exits `available` once every bucket has quota. `--min-wait 120` after `rate_limited`, which the buckets do not show.
+- **Resume**: `agy_send` each stopped worker: "The quota is back. Check `git status` and `git log`, find where you stopped, and finish the brief." Repeat the call that failed, then start the waiter again.
+- **Pause**: leave the tasks open, without `agy_close`: a later session resumes them with `agy_send`.
+
 ## 1. Brief: what to add
 
 - **Environment**:
@@ -56,7 +66,7 @@ Exits:
   - **Question**: `{"answers": {...}}` from the user's request, the conservative option where it is silent. Stop for the user only when the answer would change the result they asked for.
   - **Permission prompt**: `{"decision": "allow"}` (one-time) when the action serves the brief, stays in the worker's folder, and is reversible (deleting files git tracks is). Otherwise `{"decision": "deny"}`, then `agy_send` the safe alternative. Prompts that keep coming for reads of one safe folder: restart the waiter with it in `--allow-path`. Any other safe class that keeps coming: answer each, and name the class in your report so the user can widen the gate.
 - `timeout` (3): still working. Start it again.
-- `quota` (4): the shared Gemini quota ran out. Follow TROUBLESHOOTING.md, "Quota used up": the run resumes on its own.
+- `quota` (4): a quota stop: [Quota](#quota).
 - `error` (1): TROUBLESHOOTING.md.
 
 ## 3. Review
@@ -78,4 +88,4 @@ Add how many prompts the gate allowed, and which ones you allowed or denied your
 
 ## When something breaks
 
-[TROUBLESHOOTING.md](TROUBLESHOOTING.md): the quota runs out, a call returns `ok: false`, the waiter exits with `error`, every command prompts, a worktree is refused or will not delete, a task is `needs_resume`, `uncertain` or unexpectedly `closed`, a `possible_subagent_wait` warning appears, an `allow` is refused, or the server is down.
+[TROUBLESHOOTING.md](TROUBLESHOOTING.md): a call returns `ok: false`, the waiter exits with `error`, every command prompts, a worktree is refused or will not delete, a task is `needs_resume`, `uncertain` or unexpectedly `closed`, a `possible_subagent_wait` warning appears, an `allow` is refused, or the server is down.

@@ -2,22 +2,6 @@
 
 `<server>` below is the server's `server.py`: `<python> <skill>/scripts/broker.py server` prints it. Health check first: `<python> <server> doctor`.
 
-## Quota used up
-
-The Gemini quota (5-hour and weekly) is shared by every worker. A worker stops on it when the waiter exits with `quota`, when `agy_start` or `agy_send` fails with `quota_exhausted` or `rate_limited`, or when a turn ends `completed` minutes in with agy's notice as its last text ("⚠ Individual quota reached … Resets in 3h28m"). That last one is no finished work: leave it out of review. The run pauses and **resumes on its own**:
-
-1. Read the reset time with `agy_usage` (it spends no quota). Tell the user in one line, for example: "Gemini quota used up; the workers resume at 14:30 (in 1h20). Say stop to end the run instead."
-2. Start the quota waiter in the background, and stay idle until it exits. It sleeps until the reset and reads the quota locally, at no cost:
-
-   ```bash
-   <python> <skill>/scripts/quota_wait.py [--min-wait 120]
-   ```
-
-   `--min-wait 120` after `rate_limited`, which the quota does not show.
-3. On `available` (exit 0), `agy_send` each stopped worker: "The quota is back. Check `git status` and `git log`, find where you stopped, and finish the brief." Repeat the call that failed. Then start the waiter again.
-
-The run ends early only when the user says stop: then close the workers as in SKILL.md, Land, and report what each committed and what is left.
-
 ## Failed calls
 
 `ok: false` comes with an `error.code`:
@@ -25,7 +9,7 @@ The run ends early only when the user says stop: then close the workers as in SK
 - `error.retryable`: repeat the identical call with the same `request_id`.
 - `error.uncertain`: the action may already have happened. Inspect the task with `agy_get` before you do anything else.
 - `not_signed_in`: ask the user to run `agy` in a terminal and sign in.
-- `quota_exhausted` or `rate_limited`: "Quota used up", above.
+- `quota_exhausted` or `rate_limited`: a quota stop, SKILL.md, Quota.
 - The gate hands you `git restore`, `git checkout -- <file>` or a recursive delete (`Remove-Item -Recurse`) with "matches an agy deny rule that agy did not enforce": agy's deny rules cover them. Deny, and `agy_send` the alternative (edit the file back by hand, leave generated files unstaged, run the tool without its cache).
 - `workspace_busy`: another task holds that folder, or one inside or around it (`ids.blocking_task_id`, `claims`). A worker that is still working: wait for it, or give the new worker its own worktree (guide-workers' `worktree.py create`). A finished one that still holds it (`claims` kind `subagents` or `background`): `agy_close` it.
 

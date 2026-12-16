@@ -21,6 +21,17 @@ The user's request decides. When it leaves the model unclear, ask once per run, 
 
 Thinking models are the default: they suit briefs that state goals. A small model is the fallback for purely mechanical work (renames, formatting, a change spelled out to the letter), and only that work gets a step-by-step brief.
 
+## Quota
+
+The workers' account has a **5-hour** window and a **weekly** one; the backend says how to read each one's use and reset time at no cost.
+
+Before you start workers, read both. When the run could reach a limit (a window already mostly used, or a run long enough to use what is left), ask the user, in the same question as the model when there is one: "If the weekly limit is reached with more than a day to its reset, should I carry on the work myself?" Only an explicit yes counts.
+
+On a **quota stop**, by the window that stopped:
+
+- **5-hour**, or **weekly** with its reset less than a day away: **wait**. Tell the user in one line when the workers resume, wait for the reset with the backend's quota waiter, then resume each stopped worker as the backend says.
+- **Weekly**, with its reset a day or more away: **carry on** yourself only on the user's explicit yes, from that question or since. Otherwise **pause**: report what has landed, what is left and when the quota resets, and end your turn. The workers stay resumable.
+
 ## Layout
 
 Pick one per run, and name it in every brief. The user's request or the project's guidelines decide first. Otherwise: the main checkout for one worker, for workers that run one after another, and for work the worker must see running on a local site; worktrees for workers that run at the same time.
@@ -56,7 +67,7 @@ Done when every brief carries all seven parts and every base is recorded.
 
 Start each worker as the backend says, then run its waiting command with the Bash tool and `run_in_background: true`. Each **wake-up** brings everything you need: a turn that ended, a prompt only you can answer, or a quota stop. Between wake-ups, stay idle or do other work, and leave a running worker's transcript, logs and output file unread.
 
-On a quota stop, tell the user in one line when the run can resume, then follow the backend's resume steps.
+On a quota stop, follow [Quota](#quota).
 
 Done when every worker's turn has ended.
 

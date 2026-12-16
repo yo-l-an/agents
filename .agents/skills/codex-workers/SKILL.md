@@ -24,6 +24,16 @@ The worker edits files in `<workdir>` and the temp folders, commits, and reaches
 - **Cap**: 3 workers at once: they share the user's Codex limits.
 - **`--name`**: short and distinct for each worker. Default: `<workdir>`'s folder name.
 
+## Quota
+
+The guide-workers [Quota](../guide-workers/SKILL.md#quota) rules, with these commands:
+
+- **Read**: `<python> <skill>/scripts/codex_worker.py usage` (no quota): the `5h` and `weekly` windows, each with `used_percent`, `resets_at` and `resets_in_hours`, as of the last Codex call.
+- **Stop**: a `failed` turn whose `error` names a usage limit. The window near 100% in `usage` is the one that stopped.
+- **Wait**: in the background, at no cost: `<python> <skill>/scripts/codex_worker.py wait-reset [--window 5h|weekly]`, which exits a minute past that window's reset (the fullest by default).
+- **Resume**: `resume` each stopped worker with: "The quota is back. Check `git status` and `git log`, find where you stopped, and finish the brief."
+- **Pause**: keep each worker's `session_id` in your report: a later session resumes it.
+
 ## 1. Brief: what to add
 
 - **Environment**: "You have no internet: work with what is installed. The local sites and services on `localhost` are yours to use: <their URLs>. You cannot run `docker`: name the Docker steps you need in your final message. A server you start yourself lives only as long as the command that started it: start it, test, and stop it in one command (Playwright's `webServer`, or a script)." On Windows, add: "Run Python as `python`: inside your sandbox, `py` finds no Python."
@@ -41,7 +51,7 @@ Start each worker with the Bash tool and `run_in_background: true`. The command 
 
 Its output is one JSON line: `session_id` (keep it), `status` (`completed` or `failed`), `error`, `head`, `final_message` (its last 4000 characters), `usage`, and the paths of the event log and the full final message. Review each worker as its wake-up arrives.
 
-A `failed` turn whose `error` names a usage limit is a quota stop. Tell the user when the quota resets (the error says), then resume each stopped worker: "The quota is back. Check `git status` and `git log`, find where you stopped, and finish the brief."
+A `failed` turn whose `error` names a usage limit is a quota stop: [Quota](#quota).
 
 ## 3. Review
 
