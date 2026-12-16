@@ -38,7 +38,6 @@ LEAD_RULES = [
     r"git\s+worktree\s+(add|remove|prune|move)",
     r"(Remove-Item|\brm|\bri|\bdel|\berase|\brd|\brmdir)\b[^;|&]*\s[-/](r|s|Recurse|fr|rf)\b",
     r"(Remove-Item|\brm|\bdel|Move-Item|\bmv)\b[^;|&]*([A-Za-z]:[\\/]|\.\.[\\/])",
-    r"\.\.[\\/]\.\.[\\/]",
     r"\b(npm|pnpm|yarn)\s+(i|install|add)\b[^;|&]*\s(-g|--global)\b",
     r"docker\s+(rm|rmi|system|volume|network|image|compose\s+down)\b",
     r"\[Environment\]::Set|Set-ItemProperty|New-ItemProperty",
@@ -56,6 +55,10 @@ LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
 ABS_PATH = re.compile(r"(?<![\w/])([A-Za-z]:[\\/][^\s\";|&<>]*)")
 # macOS and Linux: /absolute/paths. Not on Windows, where `cmd /c` and other /flags look the same.
 POSIX_PATH = re.compile(r"(?<![\w.:/~-])(/[^\s\";|&<>]+)")
+# Relative paths that climb out of the folder (`..\..\x`): resolved against the workdir, then checked like absolute ones.
+CLIMB_PATH = re.compile(r"(?<![\w.])((?:\.\.[\\/])+[^\s\";|&<>]*)")
+# Broker calls that fail are retried this long before the waiter reports an error (a broker restart takes seconds).
+RETRY_SECONDS = 600
 SYSTEM_PATHS = ("/dev/null", "/tmp/", "/private/tmp/", "/usr/bin/env")
 
 
@@ -84,6 +87,25 @@ def norm(path):
     return os.path.normcase(os.path.normpath(path.rstrip("\\/")))
 
 
+READ_TOOLS = {"read_file", "view_file", "list_dir", "grep_search", "find_by_name"}
+
+
+def read_risk(command, workdir, allowed_paths):
+    """A read-only tool is allowed when its path lies in the worker's folder or an --allow-path folder."""
+    target = re.sub(r"^\s*(File|Directory|Path)\s+", "", command).strip().strip('"')
+    if not target:
+        return "read without a path"
+    base = os.path.realpath(workdir or os.getcwd())
+    path = os.path.realpath(os.path.join(base, target))
+    for root in [base] + [os.path.realpath(p) for p in allowed_paths or []]:
+        try:
+            if os.path.commonpath([path.lower(), root.lower()]) == root.lower():
+                return None
+        except ValueError:
+            continue
+    return f"read outside the allowed folders: {path}"
+
+
 def risk(command, workdir, allowed_paths, rules, shared=False):
     """Why the gate leaves this command to the lead, or None when it is routine."""
     hosts = URL.findall(command)
@@ -101,6 +123,8 @@ def risk(command, workdir, allowed_paths, rules, shared=False):
     found = ABS_PATH.findall(command)
     if not WINDOWS:
         found += [p for p in POSIX_PATH.findall(command) if not p.startswith(SYSTEM_PATHS)]
+    if workdir:
+        found += [os.path.join(workdir, p.rstrip("')")) for p in CLIMB_PATH.findall(command)]
     for path in found:
         path = path.rstrip("')")
         p = norm(path)
@@ -171,6 +195,7 @@ def main():
 
     rules = deny_rules()
     allowed = []
+    failing_since = None
     deadline = time.time() + a.timeout
     while True:
         try:
@@ -180,6 +205,8 @@ def main():
             for r in pending:
                 if a.no_gate:
                     why = "gate off"
+                elif r.get("kind") == "permission" and r.get("tool_name") in READ_TOOLS:
+                    why = read_risk(r.get("command") or r.get("title") or "", r.get("workdir") or "", a.allow_path)
                 elif r.get("kind") != "permission" or r.get("tool_name") != "run_command":
                     why = "not a shell command"
                 else:
@@ -194,9 +221,14 @@ def main():
                     with open(a.log, "a", encoding="utf-8") as f:
                         f.write(line + "\n")
             tasks = {t["task_id"]: t for t in call("agy_list", {"limit": 100}).get("tasks", [])}
-        except Exception as exc:  # broker down or bad id: report, let the lead decide
+        except Exception as exc:  # broker restarting: retry; still down after RETRY_SECONDS, or bad id: report
+            failing_since = failing_since or time.time()
+            if time.time() - failing_since < RETRY_SECONDS and "not_found" not in str(exc):
+                time.sleep(a.interval)
+                continue
             print(json.dumps({"result": "error", "error": str(exc)[:1000]}))
             return 1
+        failing_since = None
         watched = [tasks.get(tid, {"task_id": tid, "status": "unknown"}) for tid in a.task_ids]
         gated = {"allowed_count": len(allowed), "allowed": allowed[-20:]}
 
