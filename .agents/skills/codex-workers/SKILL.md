@@ -20,7 +20,8 @@ The worker edits files in `<workdir>` and the temp folders, commits, and reaches
 
 ## Defaults
 
-- **Model and reasoning**: the recommendation is the user's own pick, `model` and `model_reasoning_effort` in `~/.codex/config.toml`. `--model` and `--effort` pick another, such as a smaller model for purely mechanical work.
+- **Model**: the recommendation is the user's own pick, `model` in `~/.codex/config.toml`. `--model` picks another, such as a smaller model for mechanical work.
+- **Effort**: `--effort medium` by default, `--effort high` for high effort, on `start` and on each `resume`.
 - **Cap**: 3 workers at once: they share the user's Codex limits.
 - **`--name`**: short and distinct for each worker. Default: `<workdir>`'s folder name.
 

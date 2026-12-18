@@ -9,17 +9,32 @@ You are the **lead**. A **worker** is a peer-level thinking model that plans, de
 
 The worker meets what you cannot see from here: the code as it really is, the tool that fails, the constraint no file states. So you set the **destination**, and the worker finds the **route**. Its own solution is welcome when it is better than the one you had in mind.
 
-The worker skill in use is the **backend**: it gives each step's commands, its models and the one it recommends, the worker cap, and its fixes. Where it differs from this guide, the backend wins.
+The worker skill in use is the **backend**: it gives each step's commands, its models and the one it recommends, how to set effort, the worker cap, and its fixes. Where it differs from this guide, the backend wins.
 
 A worker either **writes** (steps 1 to 5) or **reads** ([Read-only work](#read-only-work)).
 
 Placeholders: `<guide>` is this file's folder. `<python>` is Python 3.11+: `py -3` on Windows, `python3` on macOS and Linux. `<repo>` is the main checkout. `<workdir>` is a worker's folder: its worktree, or `<repo>`. On Windows, write paths in Git Bash commands as `C:/...` (`cygpath -m` prints that form): a `/c/...` path holding a `'` reaches Python unconverted.
 
-## Model
+## Assignment
 
-The user's request decides. When it leaves the model unclear, ask once per run, offering the backend's models with its recommendation first. When the user leaves the choice to you, take the backend's recommendation.
+Before each piece of work, decide who takes it:
 
-Thinking models are the default: they suit briefs that state goals. A small model is the fallback for purely mechanical work (renames, formatting, a change spelled out to the letter), and only that work gets a step-by-step brief.
+- **You**, when the brief and the review would cost more than the work: a lookup, a one-line fix, a small edit you finish in a few tool calls. Do it directly.
+- **The worker already on that scope**, for a follow-up within it: a fix, the next step, a question about its work. Send it with the backend's follow-up command: the worker keeps its context, and you skip a cold brief. A new worker takes a new scope.
+- **A new worker**, for the rest.
+
+When more than one backend is available and the user named none, **share the load**: each backend draws on its own account, so spreading the workers keeps every 5-hour window further from its limit. Load each backend you use, read each one's usage before the run, and give new scopes to the backend with the most room; a follow-up stays with its worker.
+
+## Model and effort
+
+The user's request decides the model. When it leaves the model unclear, ask once per run, offering each available backend's models with its recommendation first. When the user leaves the choice to you, take the backend's recommendation.
+
+Thinking models are the default: they suit briefs that state goals. A small model takes the work its backend recommends it for, such as writing or mechanical changes. A mechanical change spelled out to the letter is the one brief that lists steps.
+
+**Effort** is yours to set per worker, by the task:
+
+- **Medium**, the default, for most work.
+- **High** for the work that needs the most thought: complex or important changes, hard debugging, design, or a problem that calls for an inventive technical solution.
 
 ## Quota
 
@@ -82,7 +97,7 @@ The worker's final message fills a gap the evidence leaves: a failed test, missi
 
 Check each done-when criterion, each test the brief listed (a worker may skip one), and each commit against the policy. Judge the route by the goal and the constraints: one that differs from your suggestion passes when it meets them, and its recorded reason may teach you a limit you did not know. A failing test is pre-existing only when it fails the same way at the base: check out the base, rebuild, run it, return.
 
-Then **accept** the worker, or **request changes**: send the specific changes or questions with the backend's follow-up command, and wait again. With worktrees, a worker that needs another worker's landed result: while it is idle, rebase its branch onto the target branch yourself, and give it the new hashes in the follow-up.
+Then **accept** the worker, or **request changes**: send the specific changes or questions to that same worker with the backend's follow-up command, and wait again. With worktrees, a worker that needs another worker's landed result: while it is idle, rebase its branch onto the target branch yourself, and give it the new hashes in the follow-up.
 
 Done when every criterion of every brief is checked against the evidence and every worker is accepted.
 
@@ -97,7 +112,7 @@ Done when every accepted commit is on the target branch, the full test list pass
 
 ## 5. Report
 
-One entry per worker: its commits as landed (hash and subject), what you checked, the decisions it recorded, what the backend asks you to add, and what is left. A turn that failed, was interrupted or was cut short counts as not done.
+One entry per worker: its model and effort, its commits as landed (hash and subject), what you checked, the decisions it recorded, what the backend asks you to add, and what is left. A turn that failed, was interrupted or was cut short counts as not done.
 
 Done when every worker has its entry and every unfinished one names what is left.
 

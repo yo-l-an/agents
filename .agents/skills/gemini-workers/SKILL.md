@@ -14,8 +14,9 @@ Load every `mcp__antigravity__agy_*` tool with one ToolSearch call: `"+antigravi
 ## Defaults
 
 - **Model**, one of these two:
-  - `gemini-4-neon-medium`, the recommendation: a thinking model, for any brief that states goals (design, debugging, features, refactors).
-  - `gemini-4-hydrogen-medium`, the small fallback: purely mechanical work with a step-by-step brief (renames, formatting).
+  - Neon, the recommendation: a thinking model, for any brief that states goals (design, debugging, features, refactors).
+  - Hydrogen, the small model: writing and docs, and mechanical work with a step-by-step brief (renames, formatting).
+- **Effort** is the model id's suffix: `gemini-4-neon-medium` or `gemini-4-hydrogen-medium` by default, `gemini-4-neon-high` for high effort.
 - **Mode**: `accept-edits` for changes, `plan` for read-only work.
 - **Cap**: 4 live workers, the server's.
 - **Layout**:
