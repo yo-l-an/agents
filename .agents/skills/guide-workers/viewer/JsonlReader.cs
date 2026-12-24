@@ -8,32 +8,41 @@ delegate bool LineHandler(JsonValue line, long offset);
 /// written since the last one. Used from the server thread only: every reader shares one buffer.</summary>
 sealed class JsonlReader
 {
-    const int INITIAL_BUFFER_BYTES = 64 * 1024;
-    static byte[] buffer;
+    const int READ_BYTES = 64 * 1024;  // at a time, whatever the buffer has grown to: many readers want the first lines only
+    const int MAX_KEPT_BYTES = 512 * 1024;  // one line with an image in it can take megabytes
+    static JsonText text;
 
     readonly string path;
+    readonly Action onRewritten;
     long lengthRead = -1;
 
     public long Offset { get; private set; }
     /// <summary>Whether the last read met a busy or vanished file: there may be more in it.</summary>
     public bool HasFailed { get; private set; }
 
-    public JsonlReader(string path, long offset = 0)
+    /// <summary>When the file was last written, as of the last read.</summary>
+    public DateTime WrittenAt { get; private set; }
+
+    /// <summary>ONREWRITTEN: called when the file is shorter than what was read of it, before it is read from its start
+    /// again. Another file took its place.</summary>
+    public JsonlReader(string path, long offset = 0, Action onRewritten = null)
     {
         this.path = path;
         Offset = offset;
+        this.onRewritten = onRewritten;
     }
 
     /// <summary>The shared buffer grows to the longest line met: dropped when nothing reads any more.</summary>
     public static void ReleaseBuffer()
     {
-        buffer = null;
+        text = null;
     }
 
-    /// <summary>Whether the file is now shorter than what was read of it: another file took its place.</summary>
-    public bool IsRewritten()
+    /// <summary>Drops the buffer only when it has grown large. For when the records are read up to their end: dropped between
+    /// two files, it would grow again for each.</summary>
+    public static void TrimBuffer()
     {
-        return FileLength() < Offset;
+        if (text != null && text.Bytes.Length > MAX_KEPT_BYTES) text = null;
     }
 
     /// <summary>Passes each new complete line to HANDLE. Returns false when HANDLE stopped before the end; the next call
@@ -41,7 +50,15 @@ sealed class JsonlReader
     public bool ReadLines(LineHandler handle)
     {
         HasFailed = false;
-        long length = FileLength();
+        long length;
+        DateTime writtenAt;
+        Native.TryGetFileState(path, out length, out writtenAt);
+        WrittenAt = writtenAt;
+        if (length < Offset && onRewritten != null)
+        {
+            Offset = 0;
+            onRewritten();
+        }
         if (length <= Offset || length == lengthRead) return true;
         try
         {
@@ -59,32 +76,26 @@ sealed class JsonlReader
 
     bool ReadLines(FileStream file, LineHandler handle)
     {
-        if (buffer == null) buffer = new byte[INITIAL_BUFFER_BYTES];
+        if (text == null) text = new JsonText(new byte[2 * READ_BYTES], true);
         int filled = 0;
         while (true)
         {
-            if (filled == buffer.Length) Array.Resize(ref buffer, buffer.Length * 2);
-            int count = file.Read(buffer, filled, buffer.Length - filled);
+            if (text.Bytes.Length - filled < READ_BYTES) Array.Resize(ref text.Bytes, text.Bytes.Length * 2);
+            byte[] buffer = text.Bytes;
+            int count = file.Read(buffer, filled, READ_BYTES);
             if (count == 0) return true;
             int searchFrom = filled, lineStart = 0, lineEnd;
             filled += count;
             while ((lineEnd = Array.IndexOf(buffer, (byte)'\n', searchFrom, filled - searchFrom)) >= 0)
             {
                 JsonValue line;
-                bool canContinue = !JsonValue.TryParse(buffer, lineStart, lineEnd, out line) || handle(line, Offset);
+                bool canContinue = !text.TryParse(lineStart, lineEnd, out line) || handle(line, Offset);
                 Offset += lineEnd + 1 - lineStart;
                 searchFrom = lineStart = lineEnd + 1;
                 if (!canContinue) return false;
             }
             filled -= lineStart;
-            Buffer.BlockCopy(buffer, lineStart, buffer, 0, filled);
+            if (lineStart > 0) Buffer.BlockCopy(buffer, lineStart, buffer, 0, filled);
         }
-    }
-
-    /// <summary>The length by the file itself: the folder's own record of it lags while a writer holds the file open.</summary>
-    long FileLength()
-    {
-        var file = new FileInfo(path);
-        return file.Exists ? file.Length : 0;
     }
 }

@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
-using System.Text.RegularExpressions;
 
 /// <summary>The Codex workers, from the run store codex_worker.py keeps in ~/.codex-workers/runs (see codex_runs.py).
 /// A run is one turn: STEM.json is its record, STEM.jsonl its events. A worker is a session: its first run and every
@@ -13,6 +12,7 @@ sealed class CodexSource : WorkerSource
     static readonly string RUNS_FOLDER = Path.Combine(FOLDER, "runs");
 
     readonly PinFile pinFile = new PinFile(Path.Combine(FOLDER, "pinned.json"));
+    readonly FolderWatch watch = new FolderWatch(RUNS_FOLDER, FolderWatch.FILES);
     readonly Dictionary<string, CodexRun> runs = new Dictionary<string, CodexRun>();  // by stem
     // By worker id: the first run's stem, which stays the same when Codex names the session.
     Dictionary<string, List<CodexRun>> sessions = new Dictionary<string, List<CodexRun>>();
@@ -22,14 +22,17 @@ sealed class CodexSource : WorkerSource
 
     public override void List(List<Worker> workers)
     {
-        LoadRuns();
-        GroupSessions();
-        HashSet<string> pins = pinFile.Load();
+        if (watch.HasChanged())
+        {
+            LoadRuns();
+            GroupSessions();
+        }
+        IdSet pins = pinFile.Load();
         foreach (KeyValuePair<string, List<CodexRun>> session in sessions)
             workers.Add(Summarize(session.Key, session.Value, pins));
     }
 
-    static Worker Summarize(string id, List<CodexRun> sessionRuns, HashSet<string> pins)
+    static Worker Summarize(string id, List<CodexRun> sessionRuns, IdSet pins)
     {
         CodexRun last = sessionRuns[sessionRuns.Count - 1];
         string status = last.CurrentStatus(), key = last.SessionKey;
@@ -50,9 +53,14 @@ sealed class CodexSource : WorkerSource
         };
     }
 
+    public override void Release()
+    {
+        watch.Release();
+    }
+
     void LoadRuns()
     {
-        var found = new HashSet<string>();
+        var found = new IdSet();
         var folder = new DirectoryInfo(RUNS_FOLDER);
         if (folder.Exists)
             foreach (FileInfo file in folder.EnumerateFiles("*.json"))
@@ -62,7 +70,7 @@ sealed class CodexSource : WorkerSource
                 found.Add(stem);
                 CodexRun run;
                 if (!runs.TryGetValue(stem, out run)) runs[stem] = run = new CodexRun(RUNS_FOLDER, stem);
-                run.LoadRecord(file.LastWriteTimeUtc);
+                if (!run.LoadRecord(file.LastWriteTimeUtc)) watch.Release();  // busy: asked again at the next listing
             }
         foreach (string stem in new List<string>(runs.Keys))
             if (!found.Contains(stem)) runs.Remove(stem);
@@ -146,11 +154,12 @@ sealed class CodexRun
     /// <summary>A run whose session Codex has not named yet is its own session.</summary>
     public string SessionKey { get { return SessionId ?? Stem; } }
 
-    public void LoadRecord(DateTime writtenAt)
+    /// <summary>Reads the record again when it was written since. Returns false when it is busy.</summary>
+    public bool LoadRecord(DateTime writtenAt)
     {
-        if (writtenAt == recordTime) return;
+        if (writtenAt == recordTime) return true;
         JsonValue record = ReadRecord();
-        if (!record.IsObject) return;  // busy: asked again on the next listing
+        if (!record.IsObject) return false;
         recordTime = writtenAt;
         HasRecord = true;
         SessionId = record["session_id"].HasText ? record["session_id"].AsString() : null;
@@ -165,6 +174,7 @@ sealed class CodexRun
         status = record["status"].AsString();
         processId = record["pid"].AsInteger();
         isSummaryFinal = false;
+        return true;
     }
 
     public string ReadPrompt()
@@ -207,9 +217,7 @@ sealed class CodexRun
 /// <summary>Turns the "exec --json" events of a worker's runs, one run after the other, into the page's events.</summary>
 sealed class CodexFeed : EventFeed
 {
-    // Codex runs every command through a shell: the page shows the command without that wrapper.
-    static readonly Regex SHELL_WRAPPER = new Regex(
-        @"^""?[^""]*?(?:powershell|pwsh|cmd|bash|zsh|sh)(?:\.exe)?""?\s+(?:-NoProfile\s+)?(?:-Command|-lc|-c|/d /c|/c)\s+", RegexOptions.IgnoreCase);
+    static readonly string[] SHELLS = { "powershell", "pwsh", "cmd", "bash", "zsh", "sh" }, SCRIPT_OPTIONS = { "-Command", "-lc", "-c", "/d /c", "/c" };
 
     readonly CodexSource source;
     readonly string workerId;
@@ -332,8 +340,9 @@ sealed class CodexFeed : EventFeed
     static string BareCommand(string command)
     {
         command = command ?? "";
-        string bare = SHELL_WRAPPER.Replace(command, "", 1).Trim();
-        if (bare.Length < command.Trim().Length)
+        int scriptStart = ScriptStart(command);
+        string bare = command.Substring(scriptStart).Trim();
+        if (scriptStart > 0)
         {
             string script = Unquote(bare);
             if (script != null) return script;
@@ -342,6 +351,43 @@ sealed class CodexFeed : EventFeed
             if (bare.EndsWith("\"") || bare.EndsWith("'")) bare = bare.Substring(0, bare.Length - 1);
         }
         return bare.Replace("\\\"", "\"");
+    }
+
+    /// <summary>Codex runs every command through a shell, as in "C:\...\powershell.exe" -NoProfile -Command SCRIPT. Returns where the
+    /// script starts, or 0 when the command has no such start.</summary>
+    static int ScriptStart(string command)
+    {
+        int first = command.StartsWith("\"") ? 1 : 0, nameEnd = command.IndexOf('"', first);
+        if (nameEnd < 0) nameEnd = command.Length;
+        for (int i = first; i < nameEnd; i++)
+            foreach (string shell in SHELLS)
+            {
+                if (!Follows(command, i, shell)) continue;
+                int at = i + shell.Length;
+                if (Follows(command, at, ".exe")) at += 4;
+                if (Follows(command, at, "\"")) at++;
+                int optionStart = SkipSpace(command, at);
+                if (optionStart == at) continue;
+                int flagEnd = optionStart + "-NoProfile".Length;
+                if (Follows(command, optionStart, "-NoProfile") && SkipSpace(command, flagEnd) > flagEnd) optionStart = SkipSpace(command, flagEnd);
+                foreach (string option in SCRIPT_OPTIONS)
+                {
+                    int optionEnd = optionStart + option.Length, start = SkipSpace(command, optionEnd);
+                    if (Follows(command, optionStart, option) && start > optionEnd) return start;
+                }
+            }
+        return 0;
+    }
+
+    static bool Follows(string text, int at, string expected)
+    {
+        return string.Compare(text, at, expected, 0, expected.Length, StringComparison.OrdinalIgnoreCase) == 0;
+    }
+
+    static int SkipSpace(string text, int i)
+    {
+        while (i < text.Length && char.IsWhiteSpace(text[i])) i++;
+        return i;
     }
 
     /// <summary>The text of one shell word made of quoted pieces ("..."'...'), which is how Codex writes a script that

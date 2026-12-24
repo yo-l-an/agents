@@ -62,30 +62,36 @@ abstract class EventFeed
 sealed class PinFile
 {
     readonly string path;
+    IdSet pins = new IdSet();
+    DateTime readAt;  // the write it holds
 
     public PinFile(string path)
     {
         this.path = path;
     }
 
-    public HashSet<string> Load()
+    /// <summary>The same set as the last time, unless the file was written since.</summary>
+    public IdSet Load()
     {
-        var pins = new HashSet<string>();
+        long length;
+        DateTime writtenAt;
+        if (!Native.TryGetFileState(path, out length, out writtenAt) && pins.Count == 0 || writtenAt == readAt) return pins;
+        var read = new IdSet();
         try
         {
-            if (File.Exists(path))
-                foreach (JsonValue pin in JsonValue.Parse(File.ReadAllBytes(path)).Items()) pins.Add(pin.AsString());
+            if (length > 0)
+                foreach (JsonValue pin in JsonValue.Parse(File.ReadAllBytes(path)).Items()) read.Add(pin.AsString());
         }
-        catch (IOException) { }
-        return pins;
+        catch (IOException) { return pins; }  // busy: asked again the next time
+        readAt = writtenAt;
+        return pins = read;
     }
 
     public void Set(string id, bool isPinned)
     {
-        HashSet<string> pins = Load();
-        if (isPinned) pins.Add(id);
-        else pins.Remove(id);
-        var sorted = new List<string>(pins);
+        List<string> sorted = Load().ToList();
+        sorted.Remove(id);
+        if (isPinned) sorted.Add(id);
         sorted.Sort(StringComparer.Ordinal);
         var json = new JsonBuffer().BeginArray();
         foreach (string pin in sorted) json.Text(pin);

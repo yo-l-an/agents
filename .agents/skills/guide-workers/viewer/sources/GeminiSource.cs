@@ -7,8 +7,12 @@ using System.Text.RegularExpressions;
 /// or be seen by any worker or by the lead. Its one write is the pin list, which gemini-workers' prune.py reads.</summary>
 sealed class GeminiSource : WorkerSource
 {
+    const int SEARCH_INTERVAL_MS = 60000;
+
     readonly PinFile pinFile = new PinFile(Path.Combine(UserFolder.Home, ".gemini-workers", "pinned.json"));
     readonly string chosenDatabase;
+    string foundDatabase;
+    long foundAt;
     SqliteDatabase database, listedDatabase;
     long listedVersion;
     List<Worker> listed = new List<Worker>();
@@ -28,10 +32,19 @@ sealed class GeminiSource : WorkerSource
         get
         {
             if (database != null) return database;
-            string path = chosenDatabase ?? AntigravityBroker.FindDatabase();
+            string path = chosenDatabase ?? FindDatabase();
             if (File.Exists(path)) database = new SqliteDatabase(path);
             return database;
         }
+    }
+
+    /// <summary>The search goes through every packaged app: a page shown again shortly after uses the last result.</summary>
+    string FindDatabase()
+    {
+        long now = Native.Milliseconds;
+        if (foundDatabase != null && now - foundAt < SEARCH_INTERVAL_MS && File.Exists(foundDatabase)) return foundDatabase;
+        foundAt = now;
+        return foundDatabase = AntigravityBroker.FindDatabase();
     }
 
     public override void Release()
@@ -47,7 +60,7 @@ sealed class GeminiSource : WorkerSource
         if (Database != listedDatabase || version != listedVersion) listed = ReadWorkers();
         listedDatabase = Database;
         listedVersion = version;
-        HashSet<string> pins = pinFile.Load();
+        IdSet pins = pinFile.Load();
         foreach (Worker worker in listed) worker.IsPinned = pins.Contains(worker.Id);
         workers.AddRange(listed);
     }
@@ -258,14 +271,22 @@ static class AntigravityBroker
             foreach (string line in File.ReadLines(configPath))
             {
                 if (line.TrimStart().StartsWith("[")) return;  // state_dir is a top-level key: past them all
-                Match setting = Regex.Match(line, @"^\s*state_dir\s*=\s*(?:'([^']+)'|""((?:[^""\\]|\\.)+)"")");
-                if (!setting.Success) continue;
-                string folder = setting.Groups[1].Success ? setting.Groups[1].Value : setting.Groups[2].Value.Replace(@"\\", @"\");
+                string folder = line.TrimStart().StartsWith("state_dir") ? ReadStateFolder(line) : null;
+                if (folder == null) continue;
                 folders.Add(folder.StartsWith("~") ? UserFolder.Home + folder.Substring(1) : folder);
                 return;
             }
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
+    }
+
+    /// <summary>The folder a state_dir line sets, or null. A method of its own, so only a config with such a line loads the
+    /// regular expressions and their library.</summary>
+    static string ReadStateFolder(string line)
+    {
+        Match setting = Regex.Match(line, @"^\s*state_dir\s*=\s*(?:'([^']+)'|""((?:[^""\\]|\\.)+)"")");
+        if (!setting.Success) return null;
+        return setting.Groups[1].Success ? setting.Groups[1].Value : setting.Groups[2].Value.Replace(@"\\", @"\");
     }
 }

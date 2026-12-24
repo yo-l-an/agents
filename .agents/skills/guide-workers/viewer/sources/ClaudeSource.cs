@@ -19,10 +19,15 @@ sealed class ClaudeSource : WorkerSource
 {
     const int RETENTION_DAYS = 7;
     const int FIRST_PROMPT_LINES = 200;  // where to look for the first prompt, which says how the session started
+    const int SCAN_INTERVAL_MS = 60000;  // for what no watch tells: a session that grows old, a new profile
 
     readonly PinFile pinFile = new PinFile(Path.Combine(UserFolder.Home, ".agents-viewer", "claude-pinned.json"));
     readonly Dictionary<string, Transcript> transcripts = new Dictionary<string, Transcript>();  // by path
     readonly Dictionary<string, string> pathsById = new Dictionary<string, string>();
+    List<ClaudeProfile> profiles = new List<ClaudeProfile>();
+    List<Transcript> shown = new List<Transcript>();
+    IdSet scannedPins, scannedLive = new IdSet();
+    long scannedAt = -SCAN_INTERVAL_MS;
 
     public override string Key { get { return "claude"; } }
     public override string Name { get { return "Claude"; } }
@@ -30,44 +35,86 @@ sealed class ClaudeSource : WorkerSource
     /// <summary>What the listing knows of one transcript.</summary>
     sealed class Transcript
     {
-        public string Profile;
+        public string Path, Session, Profile;
         public bool? IsDelegated;  // null until the first prompt is written
+        public JsonlReader Start;  // looks for that prompt, only in what was written since the last look
+        public int StartLines;
         public ClaudeTranscriptReader Summary;
     }
 
+    /// <summary>Finding the sessions costs as much as there is history, so it waits for a sign that they changed. In between,
+    /// only the runs shown are looked at.</summary>
     public override void List(List<Worker> workers)
     {
-        HashSet<string> pins = pinFile.Load();
-        DateTime oldest = DateTime.UtcNow.AddDays(-RETENTION_DAYS);
-        var found = new HashSet<string>();
-        foreach (ClaudeProfile profile in ClaudeProfile.All())
+        long now = Native.Milliseconds;
+        bool isDue = now - scannedAt >= SCAN_INTERVAL_MS;
+        if (isDue) FindProfiles();
+        IdSet pins = pinFile.Load(), live = LiveSessions();
+        foreach (ClaudeProfile profile in profiles) isDue |= profile.Projects.HasChanged();
+        if (isDue || pins != scannedPins || !live.HasSameIds(scannedLive))
         {
-            HashSet<string> liveSessions = LiveSessions(profile.Folder);
+            Scan(pins, live);
+            scannedAt = now;
+            scannedPins = pins;
+            scannedLive = live;
+        }
+        foreach (Transcript transcript in shown)
+        {
+            if (transcript.IsDelegated == null) ReadStart(transcript);
+            if (transcript.IsDelegated != true) continue;
+            pathsById[transcript.Session] = transcript.Path;
+            workers.Add(Summarize(transcript, live.Contains(transcript.Session), pins.Contains(transcript.Session)));
+        }
+    }
+
+    void FindProfiles()
+    {
+        List<ClaudeProfile> found = ClaudeProfile.All();
+        if (found.Count == profiles.Count && found.TrueForAll(profile => profiles.Exists(known => known.Folder == profile.Folder))) return;
+        Release();
+        profiles = found;
+    }
+
+    /// <summary>Lists the sessions to show, and those that do not say yet whether they are a delegated run.</summary>
+    void Scan(IdSet pins, IdSet live)
+    {
+        DateTime oldest = DateTime.UtcNow.AddDays(-RETENTION_DAYS);
+        var found = new IdSet();
+        shown = new List<Transcript>();
+        foreach (ClaudeProfile profile in profiles)
+        {
             var projects = new DirectoryInfo(Path.Combine(profile.Folder, "projects"));
             if (!projects.Exists) continue;
             foreach (DirectoryInfo project in projects.EnumerateDirectories())
                 foreach (FileInfo file in project.EnumerateFiles("*.jsonl"))
                 {
                     string session = Path.GetFileNameWithoutExtension(file.Name), path = file.FullName;
-                    bool isLive = liveSessions.Contains(session), isPinned = pins.Contains(session);
-                    if (file.LastWriteTimeUtc < oldest && !isPinned && !isLive) continue;
+                    if (file.LastWriteTimeUtc < oldest && !pins.Contains(session) && !live.Contains(session)) continue;
                     Transcript transcript;
                     if (!transcripts.TryGetValue(path, out transcript))
-                        transcripts[path] = transcript = new Transcript { Profile = profile.Name };
+                        transcripts[path] = transcript = new Transcript { Path = path, Session = session, Profile = profile.Name, Start = new JsonlReader(path) };
                     found.Add(path);
-                    if (transcript.IsDelegated == null) transcript.IsDelegated = IsDelegated(path);
-                    if (transcript.IsDelegated != true) continue;
-                    pathsById[session] = path;
-                    workers.Add(Summarize(path, session, transcript, isLive, isPinned));
+                    if (transcript.IsDelegated != false) shown.Add(transcript);
                 }
         }
         foreach (string path in new List<string>(transcripts.Keys))
             if (!found.Contains(path)) transcripts.Remove(path);
     }
 
-    static Worker Summarize(string path, string session, Transcript transcript, bool isLive, bool isPinned)
+    public override void Release()
     {
-        if (transcript.Summary == null) transcript.Summary = new ClaudeTranscriptReader(path, null);
+        foreach (ClaudeProfile profile in profiles)
+        {
+            profile.Projects.Release();
+            profile.Sessions.Release();
+        }
+        scannedAt = -SCAN_INTERVAL_MS;
+    }
+
+    static Worker Summarize(Transcript transcript, bool isLive, bool isPinned)
+    {
+        string session = transcript.Session;
+        if (transcript.Summary == null) transcript.Summary = new ClaudeTranscriptReader(transcript.Path, null);
         ClaudeTranscriptReader summary = transcript.Summary;
         summary.WriteNewEvents();
         return new Worker
@@ -77,7 +124,7 @@ sealed class ClaudeSource : WorkerSource
             Status = isLive ? "running" : "idle", Turn = "turn " + Math.Max(summary.TurnCount, 1),
             TurnStatus = isLive ? "running" : summary.HasFailed ? "failed" : summary.IsTurnOpen ? "interrupted" : "completed",
             IsLive = isLive, IsFinished = !isLive, IsPinned = isPinned,
-            LastActivity = UnixTime.From(new FileInfo(path).LastWriteTimeUtc), Tokens = summary.Tokens
+            LastActivity = UnixTime.From(summary.WrittenAt), Tokens = summary.Tokens
         };
     }
 
@@ -110,35 +157,28 @@ sealed class ClaudeSource : WorkerSource
         pinFile.Set(workerId, isPinned);
     }
 
-    /// <summary>Whether the transcript's first prompt says another Claude session started it; null without a prompt.</summary>
-    static bool? IsDelegated(string path)
+    /// <summary>Whether the transcript's first prompt says another Claude session started it. Stays unknown without a
+    /// prompt, and is no after too many lines without one.</summary>
+    static void ReadStart(Transcript transcript)
     {
-        bool? isDelegated = null;
-        int lineCount = 0;
-        new JsonlReader(path).ReadLines((row, _) =>
+        transcript.Start.ReadLines((row, _) =>
         {
             JsonValue entryPoint = row["type"].Is("user") ? row["entrypoint"] : default(JsonValue);
-            if (entryPoint.Length > 0) isDelegated = entryPoint.Is("sdk-cli") || row["entrypointInherited"].IsTrue;
-            return isDelegated == null && ++lineCount < FIRST_PROMPT_LINES;
+            if (entryPoint.Length > 0) transcript.IsDelegated = entryPoint.Is("sdk-cli") || row["entrypointInherited"].IsTrue;
+            else if (++transcript.StartLines == FIRST_PROMPT_LINES) transcript.IsDelegated = false;
+            return transcript.IsDelegated == null;
         });
-        return isDelegated;
     }
 
-    /// <summary>The sessions whose Claude Code process is running, from the profile's sessions/pid.json files.</summary>
-    static HashSet<string> LiveSessions(string profileFolder)
+    /// <summary>The sessions whose Claude Code process is running, from each profile's sessions/pid.json files.</summary>
+    IdSet LiveSessions()
     {
-        var live = new HashSet<string>();
-        string folder = Path.Combine(profileFolder, "sessions");
-        if (!Directory.Exists(folder)) return live;
-        foreach (string path in Directory.EnumerateFiles(folder, "*.json"))
+        var live = new IdSet();
+        foreach (ClaudeProfile profile in profiles)
         {
-            try
-            {
-                JsonValue record = JsonValue.Parse(File.ReadAllBytes(path));
-                if (record["sessionId"].HasText && Native.IsProcessAlive(record["pid"].AsInteger())) live.Add(record["sessionId"].AsString());
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            if (profile.Sessions.HasChanged()) profile.ReadProcesses();
+            foreach (KeyValuePair<string, long> process in profile.Processes)
+                if (Native.IsProcessAlive(process.Value)) live.Add(process.Key);
         }
         return live;
     }
@@ -150,17 +190,45 @@ sealed class ClaudeProfile
 {
     static readonly string[] MARKERS = { ".credentials.json", ".claude.json", ".claude-profiles" };
 
-    public string Name, Folder;
+    public readonly string Name, Folder;
+    public readonly FolderWatch Projects, Sessions;
+    /// <summary>Each session it recorded, with its process. A session can be there twice: a crash leaves its file behind.</summary>
+    public readonly List<KeyValuePair<string, long>> Processes = new List<KeyValuePair<string, long>>();
+
+    ClaudeProfile(string name, string folder)
+    {
+        Name = name;
+        Folder = folder;
+        Projects = new FolderWatch(Path.Combine(folder, "projects"), FolderWatch.NAMES_BELOW);
+        Sessions = new FolderWatch(Path.Combine(folder, "sessions"), FolderWatch.FILES);
+    }
+
+    public void ReadProcesses()
+    {
+        string folder = Path.Combine(Folder, "sessions");
+        Processes.Clear();
+        if (!Directory.Exists(folder)) return;
+        foreach (string path in Directory.EnumerateFiles(folder, "*.json"))
+        {
+            try
+            {
+                JsonValue record = JsonValue.Parse(File.ReadAllBytes(path));
+                if (record["sessionId"].HasText) Processes.Add(new KeyValuePair<string, long>(record["sessionId"].AsString(), record["pid"].AsInteger()));
+            }
+            catch (IOException) { Sessions.Release(); }  // busy: read again at the next look
+            catch (UnauthorizedAccessException) { }
+        }
+    }
 
     public static List<ClaudeProfile> All()
     {
-        var profiles = new List<ClaudeProfile> { new ClaudeProfile { Name = "claude", Folder = Path.Combine(UserFolder.Home, ".claude") } };
+        var profiles = new List<ClaudeProfile> { new ClaudeProfile("claude", Path.Combine(UserFolder.Home, ".claude")) };
         foreach (string folder in Directory.EnumerateDirectories(UserFolder.Home, ".*"))
         {
             string name = Path.GetFileName(folder);
             if (name == ".claude" || !Directory.Exists(Path.Combine(folder, "projects"))) continue;
             if (Array.Exists(MARKERS, marker => File.Exists(Path.Combine(folder, marker)) || Directory.Exists(Path.Combine(folder, marker))))
-                profiles.Add(new ClaudeProfile { Name = name.Substring(1), Folder = folder });
+                profiles.Add(new ClaudeProfile(name.Substring(1), folder));
         }
         return profiles;
     }
@@ -195,9 +263,8 @@ sealed class ClaudeTranscriptReader : EventFeed
     // Text the harness adds to a transcript as the user's: not a prompt.
     static readonly string[] HARNESS_PREFIXES = { "<system-reminder>", "<command-", "<local-command" };
 
-    readonly string path;
     readonly EventWriter events;  // null for the listing
-    JsonlReader reader;
+    readonly JsonlReader reader;
     RepeatedText workdir, model, countedMessage;
     long turnTokens;
     Dictionary<string, string> editedPaths;  // by tool call id, until the call returns
@@ -208,17 +275,17 @@ sealed class ClaudeTranscriptReader : EventFeed
     public int TurnCount;
     public bool IsTurnOpen, HasFailed;
     public long Tokens;
+    public DateTime WrittenAt { get { return reader.WrittenAt; } }
 
     public ClaudeTranscriptReader(string path, EventWriter events)
     {
-        this.path = path;
         this.events = events;
+        reader = new JsonlReader(path, 0, Restart);
         Restart();
     }
 
     void Restart()
     {
-        reader = new JsonlReader(path);
         editedPaths = new Dictionary<string, string>();
         workdir = new RepeatedText();
         model = new RepeatedText();
@@ -232,7 +299,6 @@ sealed class ClaudeTranscriptReader : EventFeed
 
     public override bool WriteNewEvents()
     {
-        if (reader.IsRewritten()) Restart();
         return reader.ReadLines((row, offset) =>
         {
             if (row.IsObject && !row["isSidechain"].IsTrue) ReadRow(row, offset);

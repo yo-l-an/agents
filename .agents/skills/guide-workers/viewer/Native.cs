@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 /// <summary>The Windows calls shared by several classes.</summary>
@@ -10,10 +9,9 @@ static class Native
     const uint MB_ICONWARNING = 0x30;
     const int SW_SHOWNORMAL = 1;
 
-    static readonly Stopwatch CLOCK = Stopwatch.StartNew();
-
-    /// <summary>Milliseconds since the start. Environment.TickCount turns negative after 24.9 days.</summary>
-    public static long Milliseconds { get { return CLOCK.ElapsedMilliseconds; } }
+    /// <summary>Milliseconds since Windows started. Environment.TickCount turns negative after 24.9 days, and Stopwatch loads
+    /// System.dll, which takes 1.6 MB.</summary>
+    public static long Milliseconds { get { return (long)GetTickCount64(); } }
 
     public static bool IsProcessAlive(long processId)
     {
@@ -24,6 +22,17 @@ static class Native
         bool isAlive = GetExitCodeProcess(process, out exitCode) && exitCode == STILL_ACTIVE;
         CloseHandle(process);
         return isAlive;
+    }
+
+    /// <summary>The length and last write of a file, or of a folder, by itself: its parent folder's own record of them lags while a
+    /// writer holds the file open. False when there is none.</summary>
+    public static bool TryGetFileState(string path, out long length, out DateTime writtenAt)
+    {
+        FileAttributeData data;
+        bool exists = GetFileAttributesEx(path, 0, out data);
+        length = exists ? (long)data.LengthHigh << 32 | data.LengthLow : 0;
+        writtenAt = exists ? DateTime.FromFileTimeUtc((long)data.WrittenHigh << 32 | data.WrittenLow) : DateTime.MinValue;
+        return exists;
     }
 
     /// <summary>Collects the garbage, then gives the pages this process no longer uses back to Windows.</summary>
@@ -43,6 +52,15 @@ static class Native
         MessageBox(IntPtr.Zero, text, "Workers viewer", MB_ICONWARNING);
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct FileAttributeData
+    {
+        public uint Attributes, CreatedLow, CreatedHigh, AccessedLow, AccessedHigh, WrittenLow, WrittenHigh, LengthHigh, LengthLow;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern bool GetFileAttributesEx(string path, int level, out FileAttributeData data);
+    [DllImport("kernel32.dll")] static extern ulong GetTickCount64();
     [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool isInherited, uint processId);
     [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);

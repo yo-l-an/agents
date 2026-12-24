@@ -8,8 +8,17 @@ sealed class JsonBuffer
 {
     const string HEX_DIGITS = "0123456789abcdef";
 
-    public byte[] Bytes = new byte[16 * 1024];
+    const int INITIAL_BYTES = 4 * 1024;
+
+    public byte[] Bytes = new byte[INITIAL_BYTES];
     public int Length;
+
+    /// <summary>Empties it, and gives back what it grew to.</summary>
+    public void Release()
+    {
+        Length = 0;
+        Bytes = new byte[INITIAL_BYTES];
+    }
 
     public JsonBuffer BeginObject() { return Open('{'); }
     public JsonBuffer EndObject() { return Raw((byte)'}'); }

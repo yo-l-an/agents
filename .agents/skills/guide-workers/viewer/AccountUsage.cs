@@ -186,7 +186,7 @@ sealed class ClaudeUsage : UsageReader
     static JsonBuffer ReadProfiles()
     {
         var groups = new JsonBuffer().BeginArray();
-        var accounts = new HashSet<string>();
+        var accounts = new IdSet();
         string error = null;
         bool hasGroup = false;
         foreach (ClaudeProfile profile in ClaudeProfile.All())

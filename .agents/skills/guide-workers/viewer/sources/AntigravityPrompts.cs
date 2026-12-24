@@ -35,10 +35,10 @@ static class AntigravityPrompts
                 {
                     var texts = new List<string>();
                     byte[] payload = query.Bytes(0);
-                    if (payload != null) CollectTexts(payload, 0, payload.Length, 0, texts);
+                    if (payload != null) CollectTexts(payload, 0, payload.Length, 0, preview.Length + 1, texts);
                     foreach (string text in texts)
                     {
-                        if (text.Length <= preview.Length) continue;
+                        if (text.Length <= preview.Length || !CanStartWith(text, preview)) continue;
                         string redacted = Redaction.Redact(text);
                         if (redacted.StartsWith(preview, StringComparison.Ordinal) && (whole == null || redacted.Length > whole.Length)) whole = redacted;
                     }
@@ -48,9 +48,18 @@ static class AntigravityPrompts
         return whole;
     }
 
-    /// <summary>Adds every UTF-8 string of a protobuf message, found without its schema. Stops where the bytes are not
+    /// <summary>Whether PREVIEW can be the start of TEXT once redacted. Comparing what comes before its first redaction
+    /// rules out most texts, and spares them a redaction that costs far more.</summary>
+    static bool CanStartWith(string text, string preview)
+    {
+        if (Redaction.RemovesSentences(text)) return true;
+        int redaction = preview.IndexOf('[');  // or a plain bracket, which only makes the comparison shorter
+        return string.CompareOrdinal(text, 0, preview, 0, redaction < 0 ? preview.Length : redaction) == 0;
+    }
+
+    /// <summary>Adds every UTF-8 string of at least MINIMUM bytes in a protobuf message, found without its schema. Stops where the bytes are not
     /// one.</summary>
-    static void CollectTexts(byte[] bytes, int from, int end, int depth, List<string> texts)
+    static void CollectTexts(byte[] bytes, int from, int end, int depth, int minimum, List<string> texts)
     {
         int i = from, found = texts.Count;
         while (i < end)
@@ -63,8 +72,11 @@ static class AntigravityPrompts
             else if (isValid && wireType == 5) i += 4;
             else if (isValid && wireType == 2 && ReadVarint(bytes, ref i, end, out size) && size <= (ulong)(end - i))
             {
-                AddText(bytes, i, (int)size, texts);
-                if (depth < MAX_NESTING) CollectTexts(bytes, i, i + (int)size, depth + 1, texts);
+                if ((int)size >= minimum)  // else nothing inside is long enough either
+                {
+                    AddText(bytes, i, (int)size, texts);
+                    if (depth < MAX_NESTING) CollectTexts(bytes, i, i + (int)size, depth + 1, minimum, texts);
+                }
                 i += (int)size;
             }
             else isValid = false;
@@ -108,9 +120,15 @@ static class Redaction
         new Regex(@"(?<![A-Za-z0-9.!#$%&'*+/=?^_\x60{|}~-])[A-Za-z0-9.!#$%&'*+/=?^_\x60{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
     };
 
+    /// <summary>Whether whole sentences go, and not only the secrets inside them.</summary>
+    public static bool RemovesSentences(string text)
+    {
+        return text.Contains(BYPASS_FLAG);
+    }
+
     public static string Redact(string text)
     {
-        if (text.Contains(BYPASS_FLAG))
+        if (RemovesSentences(text))
             text = Regex.Replace(text, @"[^.\n]+[.\n]?|[.\n]", part => part.Value.Contains(BYPASS_FLAG) ? "" : part.Value);
         foreach (Regex secret in SECRETS) text = secret.Replace(text, "[REDACTED]");
         return text;

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 
 /// <summary>A browser connection whose one request is still arriving. Every response closes its connection.</summary>
@@ -66,8 +67,24 @@ sealed class HttpRequest
         foreach (string pair in target[1].Split('&'))
         {
             string[] parts = pair.Split(new[] { '=' }, 2);
-            parameters[parts[0]] = parts.Length == 2 ? Uri.UnescapeDataString(parts[1]) : "";
+            parameters[parts[0]] = parts.Length == 2 ? Unescape(parts[1]) : "";
         }
+    }
+
+    /// <summary>The text of an encodeURIComponent. Uri does the same, but loads System.dll, which takes 1.6 MB.</summary>
+    static string Unescape(string escaped)
+    {
+        var bytes = new byte[escaped.Length];  // ASCII: the head of a request is read as such
+        int length = 0;
+        for (int i = 0; i < escaped.Length; i++)
+        {
+            byte code = 0;
+            bool isEscape = escaped[i] == '%' && i + 2 < escaped.Length &&
+                byte.TryParse(escaped.Substring(i + 1, 2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out code);
+            bytes[length++] = isEscape ? code : (byte)escaped[i];
+            if (isEscape) i += 2;
+        }
+        return Encoding.UTF8.GetString(bytes, 0, length);
     }
 
     public string Header(string name)

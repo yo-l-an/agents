@@ -12,6 +12,7 @@ sealed class ViewerServer
 {
     const int EVENTS_INTERVAL_MS = 1000, LISTING_INTERVAL_MS = 3000;
     const int SEND_TIMEOUT_MS = 3000;  // a page that stopped reading must not hold the others
+    const int MAX_PARKED_FEEDS = 4;
     const long COLLECT_ABOVE_BYTES = 4 * 1024 * 1024;
     const string JSON_TYPE = "application/json", TEXT_TYPE = "text/plain; charset=utf-8";
     // Read at each request: an edit shows on reload.
@@ -29,6 +30,9 @@ sealed class ViewerServer
     readonly List<TcpSocket> listeners = new List<TcpSocket>();
     readonly List<HttpConnection> connections = new List<HttpConnection>();
     readonly List<ViewerStream> streams = new List<ViewerStream>();
+    /// <summary>What the last closed streams had read, newest last. A tab that is shown again goes on from there, instead of
+    /// having its worker's whole record read again.</summary>
+    readonly List<ViewerFeed> parkedFeeds = new List<ViewerFeed>();
     JsonBuffer listing = new JsonBuffer(), nextListing = new JsonBuffer();
     long listedAt, eventsReadAt = -EVENTS_INTERVAL_MS;
     bool hasListing;
@@ -168,13 +172,36 @@ sealed class ViewerServer
         long.TryParse(request.Parameter("after"), out resumeAfter);
         SendHead(socket, "200 OK", "text/event-stream", -1);
         RefreshListing();  // the feeds find their worker in it
-        var events = new EventWriter(resumeAfter);
-        string workerId;
-        WorkerSource source = SourceOf(request.Parameter("worker"), out workerId);
-        EventFeed feed = source == null ? null : source.OpenFeed(workerId, events);
-        streams.Add(new ViewerStream(socket, feed, events));
+        string pageId = request.Parameter("worker");
+        streams.Add(new ViewerStream(socket, TakeParkedFeed(pageId, resumeAfter) ?? OpenFeed(pageId, resumeAfter)));
         if (usage != null) usage.SetWatched(true);
         return true;
+    }
+
+    /// <summary>Null when the page shows no worker yet, or one that is not known.</summary>
+    ViewerFeed OpenFeed(string pageId, long resumeAfter)
+    {
+        string workerId;
+        WorkerSource source = SourceOf(pageId, out workerId);
+        var events = new EventWriter(resumeAfter);
+        EventFeed feed = source == null ? null : source.OpenFeed(workerId, events);
+        return feed == null ? null : new ViewerFeed { PageId = pageId, Events = events, Source = feed };
+    }
+
+    /// <summary>The parked feed of this worker that stopped exactly where the page did, or null.</summary>
+    ViewerFeed TakeParkedFeed(string pageId, long position)
+    {
+        ViewerFeed parked = position == 0 ? null : parkedFeeds.Find(feed => feed.PageId == pageId && feed.Events.Position == position);
+        parkedFeeds.Remove(parked);
+        return parked;
+    }
+
+    void Park(ViewerFeed feed)
+    {
+        if (feed == null || feed.Events.Position == 0) return;
+        feed.Events.Batch.Release();
+        parkedFeeds.Add(feed);
+        if (parkedFeeds.Count > MAX_PARKED_FEEDS) parkedFeeds.RemoveAt(0);
     }
 
     void PushNews()
@@ -184,6 +211,7 @@ sealed class ViewerServer
         if (isTimeForEvents) eventsReadAt = now;
         RefreshListing();
         CloseStreams(stream => !stream.Push(listing, isTimeForEvents, usage));
+        if (!streams.Exists(stream => stream.HasMore)) JsonlReader.TrimBuffer();
         CollectWhenAbove(COLLECT_ABOVE_BYTES);
     }
 
@@ -233,6 +261,7 @@ sealed class ViewerServer
         {
             stream.Socket.Close();
             streams.Remove(stream);
+            Park(stream.Feed);
         }
         if (streams.Count > 0) return;
         if (usage != null) usage.SetWatched(false);
@@ -266,26 +295,32 @@ sealed class ViewerServer
     }
 }
 
+/// <summary>How far one page has read one worker's events.</summary>
+sealed class ViewerFeed
+{
+    public string PageId;
+    public EventFeed Source;
+    public EventWriter Events;
+}
+
 /// <summary>One open viewer: the listing when it changes, and the events of the worker it shows.</summary>
 sealed class ViewerStream
 {
-    readonly EventFeed feed;  // null when the page shows no worker yet
-    readonly EventWriter events;
     readonly JsonBuffer message = new JsonBuffer();
     bool isCaughtUp;
     string problem;
     int usageVersion;
 
     public readonly TcpSocket Socket;
+    public readonly ViewerFeed Feed;  // null when the page shows no worker yet
     public bool HasListing;
     /// <summary>The last batch filled up: more events are ready.</summary>
     public bool HasMore { get; private set; }
 
-    public ViewerStream(TcpSocket socket, EventFeed feed, EventWriter events)
+    public ViewerStream(TcpSocket socket, ViewerFeed feed)
     {
         Socket = socket;
-        this.feed = feed;
-        this.events = events;
+        Feed = feed;
         HasMore = true;
     }
 
@@ -310,13 +345,14 @@ sealed class ViewerStream
     void PushEvents()
     {
         HasMore = false;
-        if (feed == null) return;
+        if (Feed == null) return;
+        EventWriter events = Feed.Events;
         JsonBuffer batch = events.Batch;  // the whole message, framing included: sent without another copy
         batch.Length = 0;
         batch.Ascii("event: events\ndata: ").BeginObject().Name("events").BeginArray();
         int emptyLength = batch.Length;
         string error = null;
-        try { HasMore = !feed.WriteNewEvents(); }
+        try { HasMore = !Feed.Source.WriteNewEvents(); }
         catch (Exception exception)  // busy, most often: asked again at the next look
         {
             events.DiscardOpenEvent();
@@ -331,6 +367,7 @@ sealed class ViewerStream
         problem = error;
         if (error != null || HasMore || isCaughtUp) return;
         isCaughtUp = true;
+        batch.Release();  // what comes next is small
         Send("caught-up", new JsonBuffer().BeginObject().EndObject());
     }
 

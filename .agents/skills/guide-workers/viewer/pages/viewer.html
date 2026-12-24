@@ -164,7 +164,7 @@ details[open]>summary>.chevron{transform:rotate(90deg)}
 const $ = selector => document.querySelector(selector);
 // Only the end of a transcript is in the page; the rest is drawn when the user scrolls up to it.
 const PAGE_OF_BLOCKS = 150, MAX_DRAWN_BLOCKS = 400;
-const AT_END_PX = 120, RECONNECT_MS = 2000, HIDDEN_DISCONNECT_MS = 5000, AGO_INTERVAL_MS = 20000;
+const AT_END_PX = 120, RECONNECT_MS = 2000, MAX_RECONNECT_MS = 15000, HIDDEN_DISCONNECT_MS = 5000, AGO_INTERVAL_MS = 20000;
 const LONG_PROMPT_LINES = 14, LONG_PROMPT_CHARS = 1400;
 
 function el(tag, className, ...children) {
@@ -783,7 +783,7 @@ function showEvents({ events, position: last }) {
 }
 
 /* ---- The stream: the server pushes what is new, and does nothing at all once no page listens. ---- */
-let stream = null, retryTimer, hiddenTimer;
+let stream = null, retryTimer, hiddenTimer, retryDelay = RECONNECT_MS;
 
 function connect() {
   disconnect();
@@ -795,12 +795,24 @@ function connect() {
   on('caught-up', () => { if (!isCaughtUp) drawEnd(); });
   on('problem', text => showNotice(text && 'Cannot read this worker for now: ' + text));
   on('usage', showUsage);
-  stream.onopen = () => showNotice(null);
+  stream.onopen = () => {
+    retryDelay = RECONNECT_MS;
+    showNotice(null);
+  };
   stream.onerror = () => {
     disconnect();
     showNotice('The viewer is off. ', true);
-    retryTimer = setTimeout(connect, RECONNECT_MS);
+    // Less and less often: a viewer left off stays off, most of the time.
+    retryTimer = setTimeout(connect, retryDelay);
+    retryDelay = Math.min(retryDelay * 1.5, MAX_RECONNECT_MS);
   };
+}
+
+// The user is back, or has just turned the viewer on: it may answer from now on.
+function retrySoon() {
+  if (stream) return;
+  retryDelay = RECONNECT_MS;
+  connect();
 }
 
 function disconnect() {
@@ -816,15 +828,20 @@ function showNotice(text, canTurnOn) {
   if (!canTurnOn) return;
   // Not a link: in a pinned tab, Firefox would open it in a new one.
   const button = el('button', null, 'Turn it on');
-  button.onclick = () => { location.href = 'workers-viewer:on'; };
+  button.onclick = () => {
+    location.href = 'workers-viewer:on';
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(retrySoon, RECONNECT_MS);
+  };
   notice.append(button);
 }
 
 document.addEventListener('visibilitychange', () => {
   clearTimeout(hiddenTimer);
   if (document.hidden) hiddenTimer = setTimeout(disconnect, HIDDEN_DISCONNECT_MS);
-  else if (!stream) connect();
+  else retrySoon();
 });
+addEventListener('focus', retrySoon);
 addEventListener('pagehide', disconnect);
 addEventListener('pageshow', event => { if (event.persisted) connect(); });
 

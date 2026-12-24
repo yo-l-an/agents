@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -15,6 +16,7 @@ sealed class SqliteDatabase : IDisposable
     const int OPEN_READONLY = 1, OPEN_READWRITE = 2;
     const int BUSY_TIMEOUT_MS = 2000, CACHE_KILOBYTES = 256;
 
+    readonly Dictionary<string, SqliteQuery> idleQueries = new Dictionary<string, SqliteQuery>();  // by SQL, to run again
     IntPtr handle;
 
     /// <summary>Falls back to a query-only connection when SQLite cannot open the file read-only: it can fail on a WAL
@@ -54,12 +56,27 @@ sealed class SqliteDatabase : IDisposable
         sqlite3_busy_timeout(handle, BUSY_TIMEOUT_MS);
     }
 
+    /// <summary>A query to dispose of after use: it is then kept, and the next one with the same SQL needs no preparation.</summary>
     public SqliteQuery Query(string sql)
     {
+        SqliteQuery idle;
+        if (idleQueries.TryGetValue(sql, out idle))
+        {
+            idleQueries.Remove(sql);
+            return idle;
+        }
         IntPtr statement, rest;
         byte[] text = Encoding.UTF8.GetBytes(sql);
         if (sqlite3_prepare_v2(handle, text, text.Length, out statement, out rest) != OK) throw Error();
-        return new SqliteQuery(this, statement);
+        return new SqliteQuery(this, sql, statement);
+    }
+
+    /// <summary>Takes back a query that is reset. Returns false when it has no use for it.</summary>
+    public bool Keep(SqliteQuery query)
+    {
+        if (handle == IntPtr.Zero || idleQueries.ContainsKey(query.Sql)) return false;
+        idleQueries[query.Sql] = query;
+        return true;
     }
 
     /// <summary>The first column of the first row, or 0 without one.</summary>
@@ -81,6 +98,8 @@ sealed class SqliteDatabase : IDisposable
 
     public void Dispose()
     {
+        foreach (SqliteQuery query in idleQueries.Values) query.Close();
+        idleQueries.Clear();
         if (handle != IntPtr.Zero) sqlite3_close(handle);
         handle = IntPtr.Zero;
     }
@@ -101,10 +120,14 @@ sealed class SqliteQuery : IDisposable
 
     readonly SqliteDatabase database;
     IntPtr statement;
+    JsonText json;
 
-    public SqliteQuery(SqliteDatabase database, IntPtr statement)
+    public readonly string Sql;
+
+    public SqliteQuery(SqliteDatabase database, string sql, IntPtr statement)
     {
         this.database = database;
+        Sql = sql;
         this.statement = statement;
     }
 
@@ -147,13 +170,25 @@ sealed class SqliteQuery : IDisposable
         return bytes == null ? null : Encoding.UTF8.GetString(bytes);
     }
 
+    /// <summary>The column as JSON, valid until the next call: every row is read into the same buffer.</summary>
     public JsonValue Json(int column)
     {
-        byte[] bytes = Bytes(column);
-        return bytes == null ? default(JsonValue) : JsonValue.Parse(bytes);
+        IntPtr text = sqlite3_column_blob(statement, column);
+        int length = text == IntPtr.Zero ? 0 : sqlite3_column_bytes(statement, column);
+        if (json == null) json = new JsonText(new byte[4096], true);
+        if (length > json.Bytes.Length) json.Bytes = new byte[Math.Max(length, json.Bytes.Length * 2)];
+        if (length > 0) Marshal.Copy(text, json.Bytes, 0, length);
+        JsonValue value;
+        return json.TryParse(0, length, out value) ? value : default(JsonValue);
     }
 
     public void Dispose()
+    {
+        sqlite3_reset(statement);
+        if (!database.Keep(this)) Close();
+    }
+
+    public void Close()
     {
         if (statement != IntPtr.Zero) sqlite3_finalize(statement);
         statement = IntPtr.Zero;
@@ -166,5 +201,6 @@ sealed class SqliteQuery : IDisposable
     [DllImport(LIBRARY)] static extern double sqlite3_column_double(IntPtr statement, int column);
     [DllImport(LIBRARY)] static extern IntPtr sqlite3_column_blob(IntPtr statement, int column);
     [DllImport(LIBRARY)] static extern int sqlite3_column_bytes(IntPtr statement, int column);
+    [DllImport(LIBRARY)] static extern int sqlite3_reset(IntPtr statement);
     [DllImport(LIBRARY)] static extern int sqlite3_finalize(IntPtr statement);
 }
