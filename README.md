@@ -37,7 +37,7 @@ Watch every worker, Gemini, Codex and delegated Claude runs, live in the browser
 - To skip the start page, bookmark `workers-viewer:open`: it turns the viewer on and opens it.
 - Run `setup-viewer.cmd` again after moving the repo or changing a `.cs` file. The viewer's page, `guide-workers/viewer/pages/viewer.html`, is read live.
 - `setup-viewer.cmd` takes options and keeps them for the next starts: `--usage` shows a bar with each account's usage, `--port N` picks another port (then bookmark `start.html#N`), `--gemini-db PATH` another Gemini database. Run it without options to go back.
-- To remove it: `guide-workers\viewer\bin\workers-viewer.exe --quit`, then `--uninstall`, which unregisters its links.
+- To remove it, double-click `uninstall-viewer.cmd`, next to `setup-viewer.cmd`: it turns the viewer off, removes its links and deletes the built program. Workers' records and pins stay.
 
 **macOS and Linux.** The earlier version, in Python: double-click `viewer.command`, or run `python3 .agents/skills/guide-workers/scripts/viewer.py`. It runs until its window is closed. `SHOW_USAGE` in `.agents/shared/viewer.py` shows its usage bar.
 
