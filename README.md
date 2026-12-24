@@ -41,7 +41,7 @@ Watch every worker, Gemini, Codex and delegated Claude runs, live in the browser
 
 **macOS and Linux.** The earlier version, in Python: double-click `viewer.command`, or run `python3 .agents/skills/guide-workers/scripts/viewer.py`. It runs until its window is closed. `SHOW_USAGE` in `.agents/shared/viewer.py` shows its usage bar.
 
-Workers are picked from the switcher at the top, with finished ones folded under "Finished". Each shows its backend, model, folder and tokens. The lead's prompts, the worker's thinking and messages show in full; the commands and edits between them fold into one group each, and only the current group stays open. "Do not delete after 7 days" pins a worker, whose record each backend otherwise deletes a week after its last activity.
+Workers are listed at the side, in a sidebar you can hide, or under the title in a narrow window, with finished ones folded under "Finished". Each shows its model, folder and tokens. The lead's prompts, the worker's thinking and messages show in full; the commands and edits between them fold into one line each, and only the current group stays open. "Keep after 7 days" pins a worker, whose record each backend otherwise deletes a week after its last activity.
 
 The viewer only reads each backend's records (the Antigravity broker's database, Codex's run store in `~/.codex-workers/runs`, Claude Code's transcripts), and only while a viewer is open. Its one write is the pin list. The readers are in `guide-workers/viewer/sources` for Windows; for the Python version, in each worker skill's `scripts/viewer_source.py` and in `.agents/shared/viewer_sources`. A change to what a backend records goes in both.
 
