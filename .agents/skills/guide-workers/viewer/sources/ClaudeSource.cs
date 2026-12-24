@@ -75,7 +75,7 @@ sealed class ClaudeSource : WorkerSource
             Id = session, Name = summary.Title ?? session.Substring(0, Math.Min(8, session.Length)),
             Workdir = summary.Workdir, Model = summary.Model, Tag = transcript.Profile,
             Status = isLive ? "running" : "idle", Turn = "turn " + Math.Max(summary.TurnCount, 1),
-            TurnStatus = isLive ? "running" : summary.IsTurnOpen ? "interrupted" : "completed",
+            TurnStatus = isLive ? "running" : summary.HasFailed ? "failed" : summary.IsTurnOpen ? "interrupted" : "completed",
             IsLive = isLive, IsFinished = !isLive, IsPinned = isPinned,
             LastActivity = UnixTime.From(new FileInfo(path).LastWriteTimeUtc), Tokens = summary.Tokens
         };
@@ -206,7 +206,7 @@ sealed class ClaudeTranscriptReader : EventFeed
     public string Workdir { get { return workdir.Text; } }
     public string Model { get { return model.Text; } }
     public int TurnCount;
-    public bool IsTurnOpen;
+    public bool IsTurnOpen, HasFailed;
     public long Tokens;
 
     public ClaudeTranscriptReader(string path, EventWriter events)
@@ -225,7 +225,7 @@ sealed class ClaudeTranscriptReader : EventFeed
         countedMessage = new RepeatedText();
         Title = null;
         TurnCount = 0;
-        IsTurnOpen = false;
+        IsTurnOpen = HasFailed = false;
         Tokens = turnTokens = 0;
         if (events != null) events.Restart();
     }
@@ -246,7 +246,7 @@ sealed class ClaudeTranscriptReader : EventFeed
         JsonValue type = row["type"], content = row["content"], level = row["level"];
         workdir.Update(row["cwd"]);
         if (type.Is("user") && !row["isMeta"].IsTrue) ReadUser(row["message"]["content"], time, offset);
-        else if (type.Is("assistant")) ReadAssistant(row["message"], time);
+        else if (type.Is("assistant")) ReadAssistant(row["message"], row["isApiErrorMessage"].IsTrue, time);
         else if (type.Is("system") && content.IsString && (level.Is("error") || level.Is("warning")) && Begin("system", time))
             events.Field("text", content).End();
     }
@@ -272,6 +272,7 @@ sealed class ClaudeTranscriptReader : EventFeed
         CloseTurn("interrupted", "a new prompt before the turn ended", time);
         TurnCount++;
         IsTurnOpen = true;
+        HasFailed = false;
         turnTokens = 0;
         if (Title == null) Title = TitleOf(prompt);
         if (Begin("turn_started", time)) events.Field("turn", "turn " + TurnCount).Field("text", prompt).End();
@@ -292,9 +293,15 @@ sealed class ClaudeTranscriptReader : EventFeed
         if (!hasFailed && Begin("file_change", time)) events.Field("path", editedPath).End();
     }
 
-    void ReadAssistant(JsonValue message, double time)
+    void ReadAssistant(JsonValue message, bool isError, double time)
     {
-        model.Update(message["model"]);
+        HasFailed = isError;
+        if (isError)  // a usage limit, or no login: Claude Code writes it as the worker's message, and the run ends there
+        {
+            CloseTurn("failed", TextOf(message["content"]), time);
+            return;
+        }
+        if (!message["model"].Is("<synthetic>")) model.Update(message["model"]);  // Claude Code's own notices
         CountTokens(message);
         if (events != null)
             foreach (JsonValue block in message["content"].Items()) WriteBlock(block, time);

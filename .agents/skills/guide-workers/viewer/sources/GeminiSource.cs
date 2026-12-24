@@ -70,7 +70,7 @@ sealed class GeminiSource : WorkerSource
         return new Worker
         {
             Id = id, Name = task["name"].HasText ? task["name"].AsString() : id.Substring(0, Math.Min(8, id.Length)),
-            Workdir = task["workdir"].AsString() ?? task["cwd"].AsString(), Model = task["model"].AsString(),
+            Workdir = task["workdir"].AsString() ?? task["cwd"].AsString(), Model = task["model"].AsString(), Effort = task["effort"].AsString(),
             Status = status, Turn = task["turn_id"].AsString(), TurnStatus = turnStatus.AsString(), Tag = isInBackground ? "background" : null,
             IsLive = status != "closed" && (turnStatus.Is("in_progress") || turnStatus.Is("running") || isInBackground
                                             || status == "working" || status == "running"),

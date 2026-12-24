@@ -43,7 +43,7 @@ sealed class CodexSource : WorkerSource
         }
         return new Worker
         {
-            Id = id, Name = sessionRuns[0].Name ?? key.Substring(0, Math.Min(8, key.Length)), Workdir = last.Workdir, Model = last.Model,
+            Id = id, Name = sessionRuns[0].Name ?? key.Substring(0, Math.Min(8, key.Length)), Workdir = last.Workdir, Model = last.Model, Effort = last.Effort,
             Status = status == "running" ? "running" : "idle", Turn = "turn " + sessionRuns.Count, TurnStatus = status,
             Tag = last.IsReadOnly ? "read-only" : null, IsLive = status == "running", IsFinished = status != "running",
             IsPinned = pins.Contains(key), LastActivity = lastActivity, Tokens = tokens
@@ -130,7 +130,7 @@ sealed class CodexRun
     bool isSummaryFinal;
 
     public readonly string Stem, EventsPath;
-    public string SessionId, Name, Workdir, Model, Error;
+    public string SessionId, Name, Workdir, Model, Effort, Error;
     public bool HasRecord, IsReadOnly;
     public double Started, Ended, LastEventTime;
     public long Tokens;
@@ -157,6 +157,7 @@ sealed class CodexRun
         Name = record["name"].AsString();
         Workdir = record["workdir"].AsString();
         Model = record["model"].AsString();
+        Effort = record["effort"].AsString();
         Error = record["error"].AsString();
         IsReadOnly = record["mode"].Is("read-only");
         Started = record["started"].AsNumber();
@@ -327,17 +328,38 @@ sealed class CodexFeed : EventFeed
         return plan.ToString();
     }
 
-    /// <summary>The command without its shell wrapper, for reading. Codex quotes the script in pieces ("..."'...'), so
-    /// the two ends lose a quote each rather than as a matched pair.</summary>
+    /// <summary>The command without its shell wrapper, for reading.</summary>
     static string BareCommand(string command)
     {
         command = command ?? "";
         string bare = SHELL_WRAPPER.Replace(command, "", 1).Trim();
         if (bare.Length < command.Trim().Length)
         {
+            string script = Unquote(bare);
+            if (script != null) return script;
+            // Cut, or not quoted as a shell would: the two ends lose a quote each.
             if (bare.StartsWith("\"") || bare.StartsWith("'")) bare = bare.Substring(1);
             if (bare.EndsWith("\"") || bare.EndsWith("'")) bare = bare.Substring(0, bare.Length - 1);
         }
         return bare.Replace("\\\"", "\"");
+    }
+
+    /// <summary>The text of one shell word made of quoted pieces ("..."'...'), which is how Codex writes a script that
+    /// has quotes of its own. Null when the text is something else.</summary>
+    static string Unquote(string word)
+    {
+        StringBuilder text = new StringBuilder(word.Length);
+        for (int i = 0; i < word.Length; i++)
+        {
+            char quote = word[i];
+            if (quote != '"' && quote != '\'') return null;
+            for (i++; i < word.Length && word[i] != quote; i++)
+            {
+                if (quote == '"' && word[i] == '\\' && i + 1 < word.Length && "\"\\$`".IndexOf(word[i + 1]) >= 0) i++;
+                text.Append(word[i]);
+            }
+            if (i >= word.Length) return null;
+        }
+        return text.ToString();
     }
 }

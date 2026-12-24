@@ -6,7 +6,7 @@ using System.Text;
 /// <summary>One worker, as the page lists it.</summary>
 sealed class Worker
 {
-    public string Id, Name, Workdir, Model, Status, Turn, TurnStatus, Tag;
+    public string Id, Name, Workdir, Model, Effort, Status, Turn, TurnStatus, Tag;
     public bool IsLive, IsFinished, IsPinned;
     public double LastActivity;
     public long Tokens, ContextUsed, ContextSize;
@@ -18,6 +18,7 @@ sealed class Worker
             .Name("isLive").Boolean(IsLive).Name("isFinished").Boolean(IsFinished).Name("isPinned").Boolean(IsPinned);
         if (Workdir != null) json.Name("workdir").Text(Workdir);
         if (Model != null) json.Name("model").Text(Model);
+        if (Effort != null) json.Name("effort").Text(Effort);
         if (Tag != null) json.Name("tag").Text(Tag);
         if (LastActivity > 0) json.Name("lastActivity").Number(LastActivity);
         if (Tokens > 0) json.Name("tokens").Number(Tokens);
