@@ -1,4 +1,5 @@
-"""Live, read-only view of every worker, Gemini and Codex alike, for the human. The lead never calls it.
+"""Live, read-only view of every worker, Gemini, Codex and delegated Claude runs alike, for the human. The lead
+never calls it.
 
     double-click guide-workers/scripts/viewer.cmd (Windows) or viewer.command (macOS),
     or: python viewer.py [--port 7380] [--no-browser] [--gemini-db <state.sqlite3>]
@@ -6,7 +7,8 @@
 
 Each worker skill brings a `scripts/viewer_source.py` that reads its own records and gives the viewer its workers,
 their events in one shared form, its account usage, and its pin list. The viewer finds them in this repo's
-.agents/skills, from its own real path. A source that fails to load or read is reported, and the others still show.
+.agents/skills, from its own real path, and in viewer_sources/ beside it for sources of no skill: claude.py lists the
+Claude Code runs another Claude session started, such as the delegate-to-<name> skills' runs. A source that fails to load or read is reported, and the others still show.
 Binds to 127.0.0.1 only. Its one write is a source's pin list: pinned workers are never deleted after 7 days.
 """
 import argparse
@@ -19,13 +21,17 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 SKILLS_DIR = Path(__file__).resolve().parents[1] / "skills"
+# Sources that belong to no worker skill, such as Claude runs delegated by another Claude session.
+SHARED_SOURCES_DIR = Path(__file__).resolve().parent / "viewer_sources"
 SOURCES = {}  # key ("gemini", "codex") -> module
 LOAD_ERRORS = []
 
 
 def load_sources():
-    for path in sorted(SKILLS_DIR.glob("*/scripts/viewer_source.py")):
-        key = path.parents[1].name.removesuffix("-workers")
+    skill_sources = [(path.parents[1].name.removesuffix("-workers"), path)
+                     for path in sorted(SKILLS_DIR.glob("*/scripts/viewer_source.py"))]
+    shared_sources = [(path.stem, path) for path in sorted(SHARED_SOURCES_DIR.glob("*.py"))]
+    for key, path in skill_sources + shared_sources:
         sys.path.insert(0, str(path.parent))  # its sibling modules (broker.py, codex_runs.py)
         try:
             spec = importlib.util.spec_from_file_location(f"viewer_source_{key.replace('-', '_')}", path)
@@ -182,7 +188,7 @@ label{color:var(--dim);font-size:12px;user-select:none}
 <label title="Scroll to new activity as it arrives. Scrolling up pauses it until you are back at the bottom."><input type="checkbox" id="follow" checked> follow</label>
 <label title="Keep this worker and its transcript. Unpinned workers are deleted 7 days after their last message."><input type="checkbox" id="keep"> do not delete after 7 days</label></span></div>
 <div id="sub" class="details"></div></header>
-<div id="feed"><div class="empty">Live view of the Gemini and Codex workers. Read-only.</div></div>
+<div id="feed"><div class="empty">Live view of the Gemini, Codex and delegated Claude workers. Read-only.</div></div>
 <footer id="chin"><span>Reading usage…</span></footer></main>
 <script>
 const $=s=>document.querySelector(s);let sel=null,after=0,tools={},list=[],lastMsg=null,lastThought=null;
