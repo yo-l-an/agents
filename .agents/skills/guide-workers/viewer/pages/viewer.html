@@ -1,0 +1,547 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Workers</title><link rel="icon" href="/icon.svg">
+<style>
+:root{color-scheme:light dark;--bg:#f7f7f5;--panel:#fff;--ink:#1d1d1b;--dim:#76766f;--line:#e4e4df;--accent:#2f6fde;--ok:#1f8a4c;--warn:#b7791f;--bad:#c53030;--code:#f1f1ee}
+@media (prefers-color-scheme:dark){:root{--bg:#141413;--panel:#1c1c1a;--ink:#ecece8;--dim:#93938b;--line:#2c2c29;--accent:#6ea0ff;--ok:#4cc27e;--warn:#e0a84a;--bad:#f07070;--code:#24241f}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;height:100vh;display:flex}
+#pick{display:flex;align-items:center;gap:6px;font:inherit;font-weight:600;font-size:15px;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:8px;padding:4px 10px;cursor:pointer;max-width:100%;text-align:left}
+@media (hover:hover){#pick:hover{background:var(--bg)}}#pick .name{overflow-wrap:anywhere}#pick .caret{color:var(--dim);font-size:11px}
+/* The switcher grows out of its button: a fade, and a longer move. It leaves with the fade alone. */
+#menu{position:fixed;inset:auto;top:52px;left:12px;margin:0;padding:6px;width:min(380px,calc(100vw - 24px));max-height:70vh;overflow:auto;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 28px rgb(0 0 0/.18);
+ opacity:0;transform-origin:24px 0;transition:opacity .18s ease,overlay .18s allow-discrete,display .18s allow-discrete}
+#menu:popover-open{opacity:1;transition:opacity .15s ease,transform .25s cubic-bezier(.2,.4,.1,.98)}
+@starting-style{#menu:popover-open{opacity:0;transform:scale(.97)}}
+@media (prefers-reduced-motion:reduce){@starting-style{#menu:popover-open{transform:none}}}
+.task{display:block;width:100%;padding:7px 10px;border:0;border-radius:7px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;user-select:none}
+@media (hover:hover){.task:hover{background:var(--bg)}}
+.fin{margin-top:4px;border-top:1px solid var(--line);padding-top:4px}.fin>summary{cursor:pointer;padding:6px 10px;font-size:12px;color:var(--dim);text-transform:uppercase;letter-spacing:.04em;user-select:none}
+.none{padding:6px 10px}.pin{font-size:11px;margin-right:4px}.errors{padding:6px 10px;font-size:12px;color:var(--bad);white-space:pre-wrap}
+.task.sel{background:color-mix(in srgb,var(--accent) 12%,transparent)}.task>b{display:block;font-weight:600;overflow-wrap:anywhere}
+.meta{color:var(--dim);font-size:12px}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:var(--dim)}
+.dot.live{background:var(--ok);box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 25%,transparent)}.dot.wait{background:var(--warn)}.dot.fail{background:var(--bad)}
+main{flex:1;display:flex;flex-direction:column;min-width:0}
+/* A worker reads the same in the header and in the switcher, by rank: its name; then its source, model and
+   status (.facts); then where it runs and what it has spent (.details). Everything wraps, nothing is truncated. */
+.facts{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;min-width:0}
+.source{font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--dim)}
+.model{font:12px/1.4 ui-monospace,Consolas,monospace;color:var(--ink);background:var(--code);border:1px solid var(--line);border-radius:6px;padding:2px 7px;overflow-wrap:anywhere}
+.state{font-size:12px;color:var(--dim)}
+.details{display:flex;flex-wrap:wrap;gap:2px 16px;font-size:12px;color:var(--dim)}.details:empty{display:none}
+.details .path{font-family:ui-monospace,Consolas,monospace;overflow-wrap:anywhere;min-width:0}
+.task .facts{margin:4px 0 3px 14px}.task .details{padding-left:14px}
+header{padding:8px 12px 7px;border-bottom:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column;gap:5px}
+header .top{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
+header .controls{margin-left:auto;display:flex;flex-wrap:wrap;align-items:center;gap:2px 14px}
+#sub{padding-left:11px}
+#power{display:grid;place-items:center;width:28px;height:28px;margin:-3px 0;border-radius:7px;color:var(--dim)}
+@media (hover:hover){#power:hover{background:var(--bg);color:var(--ink)}}
+/* Wide: name, facts and checkboxes on one line, details below. Below 780px they no longer fit on one
+   line: name and facts share a line while they fit, then details, then the checkboxes. */
+@media (max-width:779px){header{flex-flow:row wrap;align-items:center;gap:5px 12px}header .top{display:contents}
+ #sub,header .controls{flex-basis:100%}header .controls{order:1;margin-left:0;padding-left:11px}}
+@media (max-width:479px){#facts{padding-left:11px}}
+label{color:var(--dim);font-size:12px;user-select:none}
+#notice{padding:7px 20px;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--warn) 12%,var(--panel));font-size:13px}#notice a{color:inherit;font-weight:600}
+#feed{flex:1;overflow:auto;padding:12px 20px 100px}#feed.no-thoughts .thought{display:none}
+#earlier{height:1px}
+#chin{flex:none;display:flex;align-items:center;padding:6px 14px;border-top:1px solid var(--line);background:var(--panel);font-size:12px;color:var(--dim)}
+#usage{display:grid;grid-template-columns:repeat(3,auto);justify-content:start;gap:2px 24px;cursor:default}#usage>span{display:flex;gap:10px;white-space:nowrap}#usage>.group{opacity:.6}
+/* One line per group needs about 560px. Below 600px, each group's name gets its own line with Session
+   and Week side by side under it; below 440px, Session and Week stack too. */
+@media (max-width:599px){#usage{grid-template-columns:repeat(2,auto)}#usage>.group{grid-column:1/-1}
+ #usage>.group:not(:first-child){margin-top:6px}#usage>span:nth-child(3n+2){padding-left:12px}}
+@media (max-width:439px){#usage{grid-template-columns:auto;gap:1px 0}#usage>span:empty{display:none}
+ #usage>span:not(.group){padding-left:12px}#usage>span>span:first-child{min-width:52px}}
+.ev{margin:6px 0;padding:8px 12px;border-radius:8px;background:var(--panel);border:1px solid var(--line);white-space:pre-wrap;word-break:break-word;contain:layout paint style}
+.ev .k{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--dim);margin-right:8px}
+.ev.thought{background:transparent;border:none;padding:6px 2px;font-size:14.5px}
+.acts{margin:4px 0 8px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
+.acts>summary{cursor:pointer;padding:6px 12px;font-size:12.5px;color:var(--dim);list-style-position:inside;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.acts>summary .n{font-weight:600;color:var(--ink);margin-right:6px}
+.acts>summary code{font-family:ui-monospace,Consolas,monospace;font-size:12px;background:var(--code);padding:1px 6px;border-radius:5px;margin-right:4px}
+.acts>summary code.failed{color:var(--bad)}.acts>summary code.req{color:var(--warn)}
+.acts>.body{padding:0 8px 6px}.acts>.body:empty{display:none}.acts .ev{margin:4px 0}
+.ev.message{border-left:3px solid var(--accent)}
+.ev.prompt{border-left:3px solid var(--warn);background:color-mix(in srgb,var(--warn) 8%,var(--panel))}
+.ev.cmd code{font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+.ev details{margin-top:6px}.ev summary{cursor:pointer}.ev pre{margin:6px 0 0;padding:8px;background:var(--code);border-radius:6px;overflow:auto;max-height:320px;font:12px/1.45 ui-monospace,Consolas,monospace}
+.st{font-size:11px;padding:1px 6px;border-radius:9px;margin-left:6px;border:1px solid var(--line)}
+.st.completed{color:var(--ok)}.st.failed{color:var(--bad)}.st.in_progress{color:var(--warn)}
+.ev.file{padding:4px 12px;font-size:12.5px}.ev.req{font-size:12.5px}.ev.sys{font-size:12px;color:var(--dim);background:transparent;border:none;padding:2px 12px}
+.time{float:right;color:var(--dim);font-size:11px;margin-left:8px}
+.empty{color:var(--dim);padding:40px;text-align:center}
+</style></head><body>
+<div id="menu" popover></div>
+<main><header><div class="top"><button id="pick" popovertarget="menu" title="Switch worker"><span id="dot" class="dot"></span><span class="name" id="title">Workers</span><span class="caret">▾</span></button>
+<span id="facts" class="facts"></span>
+<span class="controls"><label title="Show the worker's thinking. Untick to see only its messages and actions."><input type="checkbox" id="thoughts" checked> thoughts</label>
+<label title="Scroll to new activity as it arrives. Scrolling up pauses it until you are back at the bottom."><input type="checkbox" id="follow" checked> follow</label>
+<label title="Keep this worker and its transcript. Unpinned workers are deleted 7 days after their last message."><input type="checkbox" id="keep"> do not delete after 7 days</label>
+<a id="power" href="workers-viewer:off" title="Turn the viewer off" aria-label="Turn the viewer off"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 1.8v5.4M4.6 4a5.3 5.3 0 1 0 6.8 0"/></svg></a></span></div>
+<div id="sub" class="details"></div></header>
+<div id="notice" role="status" hidden></div>
+<div id="feed"><div id="earlier"></div><div id="blocks"><div class="empty">Live view of the Gemini, Codex and delegated Claude workers. Read-only.</div></div></div>
+<footer id="chin" hidden></footer></main>
+<script>
+const $ = selector => document.querySelector(selector);
+// Only the end of a transcript is in the page; the rest is drawn when the user scrolls up to it.
+const PAGE_OF_BLOCKS = 150, MAX_DRAWN_BLOCKS = 400, MAX_CHIPS = 12;
+const AT_END_PX = 120, RECONNECT_MS = 2000, HIDDEN_DISCONNECT_MS = 5000;
+
+function el(tag, className, text) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text != null) element.textContent = text;
+  return element;
+}
+const clock = new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+function ago(time) {
+  if (!time) return '';
+  const seconds = Math.round(Date.now() / 1000 - time);
+  return seconds < 60 ? seconds + 's ago' : seconds < 3600 ? Math.round(seconds / 60) + 'm ago' : seconds < 86400 ? Math.round(seconds / 3600) + 'h ago' : Math.round(seconds / 86400) + 'd ago';
+}
+// A Codex turn often spends tens of thousands of tokens, which would read 0.0M.
+const tokenCount = count => count < 1e5 ? Math.round(count / 1e3) + 'K' : (count / 1e6).toFixed(1) + 'M';
+const plainPath = path => (path || '').replace(/^\/([A-Za-z]:)/, '$1');
+const baseName = path => path.split(/[\\/]/).filter(Boolean).pop() || '';
+function shortLabel(label) {
+  label = plainPath(label).slice(0, 300).replace(/\s+/g, ' ').trim();
+  return label.length > 70 ? label.slice(0, 67) + '…' : label;
+}
+
+/* ---- The workers: the header, and the switcher ---- */
+let workers = [], errors = [], selectedId = decodeURIComponent(location.hash.slice(1)) || null, isFinishedOpen = false, isPinSaving = false;
+
+function showListing(listing) {
+  workers = listing.workers.sort((a, b) => b.isLive - a.isLive || (b.lastActivity || 0) - (a.lastActivity || 0));
+  errors = listing.errors;
+  if (!workers.some(worker => worker.id === selectedId) && workers.length && !blocks.length) select(workers[0].id);
+  showHeader();
+  if ($('#menu').matches(':popover-open')) drawMenu();
+}
+
+function showHeader() {
+  const worker = workers.find(worker => worker.id === selectedId);
+  if (!workers.length) $('#title').textContent = 'No workers yet';
+  if (!worker) return;
+  $('#title').textContent = worker.name;
+  $('#dot').className = dotClass(worker);
+  if (!isPinSaving) $('#keep').checked = worker.isPinned;
+  $('#facts').replaceChildren(...facts(worker));
+  $('#sub').replaceChildren(...details(worker));
+}
+
+function dotClass(worker) {
+  if (worker.isLive) return 'dot live';
+  if (worker.status === 'waiting' || worker.status === 'needs_resume') return 'dot wait';
+  return /fail|error|interrupted/.test(worker.turnStatus || '') ? 'dot fail' : 'dot';
+}
+
+// The pieces a worker shows in the header and in the switcher. The switcher adds the turn and the
+// time since the last event to the status, and names the folder (its full path in the tooltip).
+function facts(worker, more = []) {
+  const pieces = [el('span', 'source', worker.source)];
+  if (worker.model) pieces.push(el('span', 'model', worker.model));
+  pieces.push(el('span', 'state', [worker.status, worker.tag, ...more].filter(Boolean).join(' · ')));
+  return pieces;
+}
+
+function details(worker, isShort) {
+  const pieces = [];
+  if (worker.workdir) {
+    const path = el('span', 'path', isShort ? baseName(worker.workdir) : worker.workdir);
+    if (isShort) path.title = worker.workdir;
+    pieces.push(path);
+  }
+  if (worker.tokens) pieces.push(el('span', null, tokenCount(worker.tokens) + ' tokens'));
+  if (worker.context) pieces.push(el('span', null, Math.round(100 * worker.context) + '% context'));
+  return pieces;
+}
+
+function drawMenu() {
+  const active = [], finished = [];
+  for (const worker of workers) (worker.isFinished ? finished : active).push(menuItem(worker));
+  const items = errors.length ? [el('div', 'errors', errors.join('\n'))] : [];
+  items.push(...active.length ? active : [el('div', 'meta none', 'No active workers')]);
+  if (finished.length) {
+    const fold = el('details', 'fin');
+    fold.open = isFinishedOpen;
+    fold.ontoggle = () => { isFinishedOpen = fold.open; };
+    fold.append(el('summary', null, 'Finished (' + finished.length + ')'), ...finished);
+    items.push(fold);
+  }
+  const { scrollTop } = $('#menu'), focusedId = document.activeElement?.dataset.worker;
+  $('#menu').replaceChildren(...items);
+  $('#menu').scrollTop = scrollTop;
+  if (focusedId) $('#menu').querySelector('[data-worker="' + CSS.escape(focusedId) + '"]')?.focus({ preventScroll: true });
+}
+
+function menuItem(worker) {
+  const item = el('button', worker.id === selectedId ? 'task sel' : 'task'), name = el('b');
+  item.dataset.worker = worker.id;
+  name.append(el('span', dotClass(worker)));
+  if (worker.isPinned) name.append(el('span', 'pin', '📌'));
+  name.append(worker.name);
+  const factLine = el('span', 'facts'), detailLine = el('span', 'details');
+  factLine.append(...facts(worker, [worker.turn && (worker.turn + ' ' + (worker.turnStatus || '')).trim(), ago(worker.lastActivity)]));
+  detailLine.append(...details(worker, true));
+  item.append(name, factLine, detailLine);
+  return item;
+}
+
+$('#menu').addEventListener('click', event => {
+  const item = event.target.closest('.task');
+  if (!item) return;
+  $('#menu').hidePopover();
+  if (item.dataset.worker !== selectedId) select(item.dataset.worker);
+});
+// Drawn when it opens. The header's height varies with wrapping, so it opens just below wherever that ends.
+let menuTimer;
+$('#menu').addEventListener('beforetoggle', event => {
+  clearInterval(menuTimer);
+  if (event.newState !== 'open') return;
+  const top = Math.round($('header').getBoundingClientRect().bottom + 6);
+  Object.assign(event.target.style, { top: top + 'px', maxHeight: Math.max(200, innerHeight - top - 12) + 'px' });
+  drawMenu();
+  menuTimer = setInterval(drawMenu, 10000);  // the times since
+});
+
+$('#keep').onchange = async event => {
+  if (!workers.some(worker => worker.id === selectedId)) return;
+  isPinSaving = true;
+  const isPinned = event.target.checked, worker = workers.find(worker => worker.id === selectedId);
+  try {
+    const response = await fetch('/api/pin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ worker: worker.id, isPinned }) });
+    if (!response.ok) throw new Error(await response.text());
+    worker.isPinned = isPinned;
+  } catch { showNotice('Could not save the pin.'); }
+  isPinSaving = false;
+  showHeader();  // the user may have switched workers meanwhile
+};
+
+/* ---- The transcript: blocks of text, and groups of actions. A block is plain data; "view" is its element while it is
+   drawn, which is only true of the last ones. ---- */
+let blocks = [], firstDrawn = 0, position = 0, isCaughtUp = false;
+let calls = new Map(), group = null, growingBlock = null;
+
+function select(id) {
+  selectedId = id;
+  history.replaceState(null, '', '#' + encodeURIComponent(id));
+  blocks = [];
+  firstDrawn = position = 0;
+  isCaughtUp = false;
+  calls = new Map();
+  group = growingBlock = null;
+  isAtEnd = true;
+  $('#blocks').replaceChildren();
+  showHeader();
+  connect();
+}
+
+function addBlock(block) {
+  blocks.push(block);
+  if (isCaughtUp) $('#blocks').append(drawBlock(block));
+  return block;
+}
+
+function addText(className, label, text, time, note) {
+  return addBlock({ className, label, text: (text || '').trim(), time, note });
+}
+
+// Tool calls, edits and requests between two pieces of text share one collapsible group.
+// Only the current group (nothing written after it yet) stays open.
+function closeGroup() {
+  if (!group) return;
+  group.isOpen = false;
+  if (group.view) group.view.open = false;
+  group = null;
+}
+
+function addAction(action) {
+  if (!group) group = addBlock({ actions: [], isOpen: true });
+  action.group = group;
+  group.actions.push(action);
+  if (!group.view) return;
+  drawChips(group);
+  if (group.view.open) group.view.lastChild.append(drawAction(action));
+}
+
+// Gemini streams a message or a thought in pieces, which grow one block. Codex and Claude send each one whole.
+function applyText(event, className, label) {
+  closeGroup();
+  if (!event.isWhole && growingBlock?.className === className) {
+    growingBlock.streamed += event.text || '';
+    growingBlock.text = growingBlock.streamed.trim();
+    const node = growingBlock.view?.lastChild;
+    if (node) node.appendData(growingBlock.text.slice(node.length));
+    return;
+  }
+  const block = addText(className, label, event.text, event.time);
+  block.streamed = event.text || '';
+  growingBlock = event.isWhole ? null : block;
+}
+
+function applyCall(event) {
+  let call = calls.get(event.callId);
+  if (!call) {
+    call = { className: 'cmd', kind: event.tool || 'tool', code: event.label || 'tool', chip: event.label || 'tool', time: event.time };
+    calls.set(event.callId, call);
+    addAction(call);
+  }
+  if (event.status) call.status = event.status;
+  if (event.output) call.output = event.output;
+  if (call.status === 'failed' && call.chipClass !== 'failed') {
+    call.chipClass = 'failed';
+    if (call.group.view) drawChips(call.group);
+  }
+  if (call.view) drawCallState(call);
+}
+
+function applyEvent(event) {
+  const { kind, time } = event;
+  if (kind === 'message') return applyText(event, 'message', 'worker');
+  if (kind === 'thought') return applyText(event, 'thought', 'thinking');
+  growingBlock = null;
+  if (kind === 'tool_call' || kind === 'tool_update') return applyCall(event);
+  if (kind === 'turn_started' || kind === 'steer') {
+    closeGroup();
+    const note = event.isCut && '… (cut: the broker keeps the first 500 bytes; the worker got the whole prompt)';
+    addText('prompt', kind === 'steer' ? 'lead steers' : 'lead · ' + event.turn, event.text, time, note);
+  } else if (kind === 'file_change') {
+    const path = plainPath(event.path);
+    addAction({ className: 'file', kind: 'changed', text: path, chip: 'changed ' + baseName(path), time });
+  } else if (kind === 'request_opened') {
+    const text = event.text || event.request || 'request';
+    addAction({ className: 'req', kind: 'asks ' + (event.request || 'request'), text: event.text || '', chip: 'asks: ' + text, chipClass: 'req', time });
+  } else if (kind === 'request_resolved') {
+    const text = event.answer + ' by ' + event.by;
+    addAction({ className: 'req', kind: 'answered', text, chip: text, chipClass: 'req', time });
+  } else if (kind === 'turn_completed') {
+    closeGroup();
+    addText('sys', 'turn', (event.status || '') + ' · ' + (event.reason || '') + (event.tokens ? ' · ' + tokenCount(event.tokens) + ' tokens' : ''), time);
+  } else addText('sys', kind.replaceAll('_', ' '), event.text, time);
+}
+
+function card(className, label, text, time) {
+  const view = el('div', 'ev ' + className);
+  if (time) view.append(el('span', 'time', clock.format(time * 1000)));
+  view.append(el('span', 'k', label));
+  if (text != null) view.append(document.createTextNode(text));
+  return view;
+}
+
+function drawBlock(block) {
+  if (block.actions) return drawGroup(block);
+  block.view = card(block.className, block.label, block.text, block.time);
+  if (block.note) block.view.append(el('span', 'meta', block.note));
+  return block.view;
+}
+
+function drawGroup(block) {
+  const view = block.view = el('details', 'acts'), summary = el('summary');
+  summary.append(el('span', 'n'), el('span'));
+  view.append(summary, el('div', 'body'));
+  drawChips(block);
+  view.open = block.isOpen;
+  if (block.isOpen) drawActions(block);
+  // A closed group keeps no element for its actions.
+  view.ontoggle = () => {
+    if (block.view !== view) return;
+    block.isOpen = view.open;
+    if (!view.open) eraseActions(block);
+    else if (!view.lastChild.hasChildNodes()) drawActions(block);
+  };
+  return view;
+}
+
+function drawChips({ view, actions }) {
+  const [count, chips] = view.firstChild.children;
+  count.textContent = actions.length + (actions.length > 1 ? ' actions' : ' action');
+  // The line is cut where it ends: the chips after the first ones never show.
+  actions.slice(0, MAX_CHIPS).forEach((action, i) => {
+    const chip = chips.children[i] || chips.appendChild(el('code', null, shortLabel(action.chip)));
+    chip.className = action.chipClass || '';
+  });
+}
+
+function drawActions(block) {
+  block.view.lastChild.replaceChildren(...block.actions.map(drawAction));
+}
+
+function eraseActions(block) {
+  block.view?.lastChild.replaceChildren();
+  for (const action of block.actions) action.view = null;
+}
+
+function drawAction(action) {
+  action.view = card(action.className, action.kind, action.text, action.time);
+  if (action.className !== 'cmd') return action.view;
+  action.view.append(el('code', null, action.code), el('span', 'st'));
+  drawCallState(action);
+  return action.view;
+}
+
+function drawCallState(call) {
+  const state = call.view.querySelector('.st');
+  state.textContent = (call.status || '').replace('_', ' ');
+  state.className = 'st ' + (call.status || '');
+  let fold = call.view.querySelector('details');
+  if (!call.output || fold?.dataset.reference === call.output) return;
+  if (!fold) {
+    fold = el('details');
+    fold.append(el('summary', 'meta', 'output'), el('pre'));
+    fold.ontoggle = () => { if (fold.open) loadOutput(fold); };
+    call.view.append(fold);
+  }
+  fold.dataset.reference = call.output;
+  if (fold.open) loadOutput(fold);
+}
+
+// A command's output stays in the worker's record until the user opens it.
+async function loadOutput(fold) {
+  const { reference } = fold.dataset;
+  if (fold.dataset.loaded === reference) return;
+  let text, hasLoaded = true;
+  try { text = await (await fetch('/api/output?worker=' + encodeURIComponent(selectedId) + '&reference=' + encodeURIComponent(reference))).text(); }
+  catch { text = 'The viewer did not answer.'; hasLoaded = false; }
+  if (fold.dataset.reference !== reference) return;
+  if (hasLoaded) fold.dataset.loaded = reference;
+  fold.lastChild.textContent = text;
+}
+
+/* ---- What is drawn ---- */
+function eraseBlock(block) {
+  block.view.remove();
+  if (block.actions) eraseActions(block);
+  block.view = null;
+}
+
+function drawEnd() {
+  isCaughtUp = true;
+  firstDrawn = Math.max(0, blocks.length - PAGE_OF_BLOCKS);
+  $('#blocks').replaceChildren(...blocks.slice(firstDrawn).map(drawBlock));
+  if (!blocks.length) $('#blocks').append(el('div', 'empty', 'Nothing recorded yet.'));
+  scrollToEnd();
+}
+
+function drawEarlier() {
+  if (!isCaughtUp || !firstDrawn) return;
+  const feed = $('#feed'), anchor = blocks[firstDrawn].view, top = anchor.getBoundingClientRect().top;
+  const from = Math.max(0, firstDrawn - PAGE_OF_BLOCKS);
+  $('#blocks').prepend(...blocks.slice(from, firstDrawn).map(drawBlock));
+  firstDrawn = from;
+  feed.scrollTop += anchor.getBoundingClientRect().top - top;  // what the user reads stays in place
+  // Still in sight after a short page: observing again reports it again.
+  observer.unobserve($('#earlier'));
+  observer.observe($('#earlier'));
+}
+const observer = new IntersectionObserver(entries => { if (entries.at(-1).isIntersecting) drawEarlier(); }, { root: $('#feed'), rootMargin: '800px 0px 0px' });
+
+// Follow: after new events, go to the end unless the user has scrolled up. Scrolling back near the end resumes it.
+let isAtEnd = true;
+$('#feed').addEventListener('scroll', event => {
+  const feed = event.target;
+  isAtEnd = feed.scrollHeight - feed.scrollTop - feed.clientHeight < AT_END_PX;
+}, { passive: true });
+
+function scrollToEnd() {
+  $('#feed').scrollTop = $('#feed').scrollHeight;
+  isAtEnd = true;
+  observer.observe($('#earlier'));
+}
+
+function showEvents({ events, position: last }) {
+  if (isCaughtUp && blocks.length === 0) $('#blocks').replaceChildren();
+  for (const event of events) applyEvent(event);
+  position = last;
+  if (!isCaughtUp || !isAtEnd || !$('#follow').checked) return;
+  if (blocks.length - firstDrawn > MAX_DRAWN_BLOCKS)
+    while (blocks.length - firstDrawn > PAGE_OF_BLOCKS) eraseBlock(blocks[firstDrawn++]);
+  scrollToEnd();
+}
+$('#follow').onchange = event => { if (event.target.checked) scrollToEnd(); };
+$('#thoughts').onchange = event => $('#feed').classList.toggle('no-thoughts', !event.target.checked);
+
+/* ---- The stream: the server pushes what is new, and does nothing at all once no page listens. ---- */
+let stream = null, retryTimer, hiddenTimer;
+
+function connect() {
+  disconnect();
+  if (document.hidden) return;
+  stream = new EventSource('/api/stream?worker=' + encodeURIComponent(selectedId || '') + '&after=' + position);
+  const on = (name, handle) => stream.addEventListener(name, event => handle(JSON.parse(event.data)));
+  on('workers', showListing);
+  on('events', showEvents);
+  on('caught-up', () => { if (!isCaughtUp) drawEnd(); });
+  on('problem', text => showNotice(text && 'Cannot read this worker for now: ' + text));
+  on('usage', showUsage);
+  stream.onopen = () => showNotice(null);
+  stream.onerror = () => {
+    disconnect();
+    showNotice('The viewer is off. ', 'Turn it on');
+    retryTimer = setTimeout(connect, RECONNECT_MS);
+  };
+}
+
+function disconnect() {
+  clearTimeout(retryTimer);
+  stream?.close();
+  stream = null;
+}
+
+function showNotice(text, linkText) {
+  const notice = $('#notice');
+  notice.hidden = !text;
+  notice.textContent = text || '';
+  if (linkText) notice.append(Object.assign(el('a', null, linkText), { href: 'workers-viewer:on' }));
+}
+
+document.addEventListener('visibilitychange', () => {
+  clearTimeout(hiddenTimer);
+  if (document.hidden) hiddenTimer = setTimeout(disconnect, HIDDEN_DISCONNECT_MS);
+  else if (!stream) connect();
+});
+addEventListener('pagehide', disconnect);
+addEventListener('pageshow', event => { if (event.persisted) connect(); });
+
+/* ---- Usage, off unless the viewer runs with --usage. One line per quota group: Antigravity's (Gemini models, Claude and
+   GPT models, Argon), then Codex's, then each Claude account's. A line reads: group name (dimmed), then Session (the
+   5-hour window) and Week, each with percentage used, reset time ("00:00", or "Fri. 06:00" when not today), time left.
+   Hovering a group name shows when its source last read it. The three columns line up across lines; a group without a
+   window leaves its cell empty. ---- */
+const twoDigits = number => String(number).padStart(2, '0');
+function resets(iso) {
+  const time = new Date(iso), now = new Date(), seconds = Math.max(0, (time - now) / 1000);
+  const days = Math.floor(seconds / 86400), hours = Math.floor(seconds % 86400 / 3600), minutes = Math.floor(seconds % 3600 / 60);
+  const hour = twoDigits(time.getHours()) + ':' + twoDigits(time.getMinutes());
+  const at = time.toDateString() === now.toDateString() ? hour : time.toLocaleDateString('en-US', { weekday: 'short' }) + '. ' + hour;
+  return at + ' (' + (days ? days + 'd ' + hours + 'h' : hours ? hours + 'h' + twoDigits(minutes) : minutes + 'm') + ')';
+}
+function quota(label, bucket) {
+  if (!bucket) return el('span');
+  const cell = el('span');
+  cell.append(el('span', null, label), el('b', null, Math.round(100 * (1 - (bucket.remaining_fraction ?? 1))) + '%'));
+  if (bucket.reset_time) cell.append(el('span', null, resets(bucket.reset_time)));
+  return cell;
+}
+function showUsage(sources) {
+  const box = el('span');
+  box.id = 'usage';
+  for (const source of sources) for (const group of source.groups) {
+    const bucketOf = window => (group.buckets || []).find(bucket => bucket.window === window);
+    const name = el('span', 'group', group.name);
+    if (source.at) name.title = source.source + ', updated ' + ago(source.at);
+    box.append(name, quota('Session', bucketOf('5h')), quota('Week', bucketOf('weekly')));
+  }
+  if (!box.children.length) {
+    box.textContent = 'Usage unavailable';
+    box.title = sources.filter(source => source.error).map(source => source.source + ': ' + source.error).join('\n');
+  }
+  $('#chin').hidden = false;
+  $('#chin').replaceChildren(box);
+}
+
+connect();
+</script></body></html>

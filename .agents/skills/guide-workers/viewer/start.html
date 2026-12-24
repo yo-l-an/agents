@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- The page to bookmark. A file, so it opens while the viewer is off. With another port than 7380: start.html#PORT -->
+<title>Workers viewer</title><link rel="icon" href="pages/icon.svg">
+<style>
+:root{color-scheme:light dark;--bg:#f7f7f5;--panel:#fff;--ink:#1d1d1b;--dim:#6c6c65;--line:#e4e4df;--accent:#2f6fde;--on:#1f8a4c;--off:#b9b9b2;--bad:#c53030;
+ --ease-out:cubic-bezier(.2,.4,.1,.98)}
+@media (prefers-color-scheme:dark){:root{--bg:#141413;--panel:#1c1c1a;--ink:#ecece8;--dim:#93938b;--line:#2c2c29;--on:#2f9e5d;--off:#4a4a45;--bad:#f07070}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
+main{width:min(400px,100%);display:grid;gap:20px}
+h1{display:flex;align-items:center;gap:12px;margin:0;font-size:20px;font-weight:600}
+h1 img{width:32px;height:32px;user-select:none}
+.power{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:18px 20px;background:var(--panel);border:1px solid var(--line);border-radius:14px}
+#state{font-weight:600}#detail{margin-top:2px;min-height:1.5em;font-size:13px;color:var(--dim)}
+[data-state=failed] #state{color:var(--bad)}
+/* The button never moves: the press only scales what is drawn in it. */
+#power{flex:none;padding:6px;margin:-6px;border:0;background:none;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}
+#track{display:block;width:60px;height:34px;padding:3px;border-radius:17px;background:var(--off);transition:background-color .2s ease,transform .4s var(--ease-out)}
+#thumb{display:block;width:28px;height:28px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgb(0 0 0/.3);transition:transform .25s var(--ease-out)}
+#power[aria-checked=true] #track{background:var(--on)}#power[aria-checked=true] #thumb{transform:translateX(26px)}
+[data-state=starting] #power #track{background:var(--off)}
+#power:active #track,#open:active{transform:scale(.97);transition-duration:75ms;transition-timing-function:ease}
+#power:focus-visible{outline:none}#power:focus-visible #track,#open:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+#open{display:block;padding:12px 20px;border-radius:12px;background:var(--accent);color:#fff;font-weight:600;text-align:center;text-decoration:none;user-select:none;transition:filter .2s ease,transform .4s var(--ease-out)}
+@media (hover:hover){#open:hover{filter:brightness(1.08)}}
+.hint{margin:0;font-size:13px;color:var(--dim)}
+@media (prefers-reduced-motion:reduce){#thumb,#track,#open{transition-property:background-color,filter}#power:active #track,#open:active{transform:none}}
+</style></head><body data-state="checking">
+<main>
+ <h1><img src="pages/icon.svg" alt="">Workers viewer</h1>
+ <div class="power"><div role="status"><div id="state">Checking…</div><div id="detail"></div></div>
+  <button id="power" role="switch" aria-checked="false" aria-label="Workers viewer"><span id="track"><span id="thumb"></span></span></button></div>
+ <!-- _self: without it, Firefox opens this in a new tab when the start page is a pinned one. -->
+ <a id="open" href="http://localhost:7380/" target="_self">Open viewer</a>
+ <p class="hint">Bookmark this page. It is a file on this computer, so it opens while the viewer is off.</p>
+</main>
+<script>
+const $ = selector => document.querySelector(selector);
+const VIEWER = 'http://localhost:' + (Number(location.hash.slice(1)) || 7380) + '/';
+const ON_LINK = 'workers-viewer:on', OFF_LINK = 'workers-viewer:off';  // Windows runs the viewer's program for these
+const ANSWER_TIMEOUT_MS = 800, CHANGE_TIMEOUT_MS = 20000, CHECK_INTERVAL_MS = 3000;
+const ALLOW = 'If the browser asks, allow it to open Workers viewer.';
+const TEXTS = {
+  on: ['On', 'It sits in the tray, by the clock.'],
+  off: ['Off', 'Nothing is running.'],
+  starting: ['Turning on…', ALLOW],
+  stopping: ['Turning off…', ALLOW],
+  failed: ['It did not turn on', 'Allow the browser to open Workers viewer, then try again. On a new computer, first run setup-viewer.cmd, in guide-workers\\scripts.'],
+};
+let state = 'checking';
+
+function show(next) {
+  if (next === state) return;
+  const isFirst = state === 'checking';
+  state = document.body.dataset.state = next;
+  $('#power').setAttribute('aria-checked', next === 'on' || next === 'starting');
+  TEXTS[next].forEach((text, i) => swapText($(['#state', '#detail'][i]), text, isFirst));
+}
+
+// The old text fades out, then the new one fades in.
+function swapText(element, text, isInstant) {
+  if (isInstant || element.textContent === text) { element.textContent = text; return; }
+  element.getAnimations().forEach(animation => animation.cancel());
+  element.animate({ opacity: [1, 0] }, { duration: 150, easing: 'ease' }).onfinish = () => {
+    element.textContent = text;
+    element.animate({ opacity: [0, 1] }, { duration: 200, easing: 'ease' });
+  };
+}
+
+// A file may not read what the viewer serves, but it may show its icon: the icon loads only while the viewer is on.
+function isViewerOn() {
+  return new Promise(resolve => {
+    const probe = new Image();
+    probe.onload = () => resolve(true);
+    probe.onerror = () => resolve(false);
+    setTimeout(() => resolve(false), ANSWER_TIMEOUT_MS);  // a closed port on Windows takes two seconds to say so
+    probe.src = VIEWER + 'icon.svg?' + Date.now();
+  });
+}
+
+const isChanging = () => state === 'starting' || state === 'stopping';
+
+async function check() {
+  if (document.hidden || isChanging()) return;
+  const isOn = await isViewerOn();
+  if (!isChanging() && (isOn || state !== 'failed')) show(isOn ? 'on' : 'off');
+}
+
+async function turn(isOn) {
+  show(isOn ? 'starting' : 'stopping');
+  location.href = isOn ? ON_LINK : OFF_LINK;
+  for (const start = Date.now(); Date.now() - start < CHANGE_TIMEOUT_MS;) {
+    if (await isViewerOn() === isOn) { show(isOn ? 'on' : 'off'); return true; }
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  show(isOn ? 'failed' : 'on');
+  return false;
+}
+
+$('#power').onclick = () => { if (!isChanging()) turn(state !== 'on'); };
+$('#open').href = VIEWER;$('#open').onclick = async event => {
+  if (state === 'on') return;
+  event.preventDefault();
+  if (!isChanging() && await turn(true)) location.href = VIEWER;
+};
+check();
+setInterval(check, CHECK_INTERVAL_MS);
+document.addEventListener('visibilitychange', check);
+</script></body></html>

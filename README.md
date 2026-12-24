@@ -30,10 +30,19 @@ To set one up on a machine, ask an agent to follow its SETUP.md.
 
 ### Viewer
 
-Watch every worker, Gemini, Codex and delegated Claude runs, live in the browser: double-click `.agents/skills/guide-workers/scripts/viewer.cmd` (Windows) or `viewer.command` (macOS), or run `python .agents/skills/guide-workers/scripts/viewer.py`. It opens `http://localhost:7380` and runs until its window is closed; `--port` picks another port.
+Watch every worker, Gemini, Codex and delegated Claude runs, live in the browser.
 
-Workers are picked from the switcher at the top, with finished ones folded under "Finished". Each shows its backend, model, folder and tokens. The lead's prompts, the worker's thinking and messages show in full; the commands and edits between them fold into one group each, and only the current group stays open. The bar at the bottom shows each account's usage, for the 5-hour window and the week: percentage used, reset time and time left. "Do not delete after 7 days" pins a worker, whose record each backend otherwise deletes a week after its last activity.
+**Windows.** Once per computer, double-click `.agents/skills/guide-workers/scripts/setup-viewer.cmd`: it builds the viewer with the compiler Windows ships, so there is nothing to install, and opens the start page, `.agents/skills/guide-workers/viewer/start.html`. Bookmark that page. It is a plain file with a switch to turn the viewer on or off and a button to open it, so while the viewer is off, nothing runs. The browser asks once to open Workers viewer: allow it for good. While on, the viewer is a tray icon: click it to open the viewer, right-click it for the menu.
 
-The viewer only reads: each worker skill gives it a `scripts/viewer_source.py` that reads that backend's records (the Antigravity broker's database, Codex's run store in `~/.codex-workers/runs`). Its one write is the pin list.
+- To skip the start page, bookmark `workers-viewer:open`: it turns the viewer on and opens it.
+- Run `setup-viewer.cmd` again after moving the repo or changing a `.cs` file. The viewer's page, `guide-workers/viewer/pages/viewer.html`, is read live.
+- `setup-viewer.cmd` takes options and keeps them for the next starts: `--usage` shows a bar with each account's usage, `--port N` picks another port (then bookmark `start.html#N`), `--gemini-db PATH` another Gemini database. Run it without options to go back.
+- To remove it: `guide-workers\viewer\bin\workers-viewer.exe --quit`, then `--uninstall`, which unregisters its links.
 
-Claude runs need no skill and no registration: `.agents/shared/viewer_sources/claude.py` reads the transcripts of every Claude Code profile (`~/.claude` and each `~/.<name>` used as `CLAUDE_CONFIG_DIR`, such as the `delegate-to-<name>` skills' instances) and lists the sessions another Claude session started (`claude -p`). Sessions you open yourself in the app or a terminal stay out. The usage bar adds each signed-in Claude account.
+**macOS and Linux.** The earlier version, in Python: double-click `viewer.command`, or run `python3 .agents/skills/guide-workers/scripts/viewer.py`. It runs until its window is closed. `SHOW_USAGE` in `.agents/shared/viewer.py` shows its usage bar.
+
+Workers are picked from the switcher at the top, with finished ones folded under "Finished". Each shows its backend, model, folder and tokens. The lead's prompts, the worker's thinking and messages show in full; the commands and edits between them fold into one group each, and only the current group stays open. "Do not delete after 7 days" pins a worker, whose record each backend otherwise deletes a week after its last activity.
+
+The viewer only reads each backend's records (the Antigravity broker's database, Codex's run store in `~/.codex-workers/runs`, Claude Code's transcripts), and only while a viewer is open. Its one write is the pin list. The readers are in `guide-workers/viewer/sources` for Windows; for the Python version, in each worker skill's `scripts/viewer_source.py` and in `.agents/shared/viewer_sources`. A change to what a backend records goes in both.
+
+Claude runs need no skill and no registration: the viewer reads the transcripts of every Claude Code profile (`~/.claude` and each `~/.<name>` used as `CLAUDE_CONFIG_DIR`, such as the `delegate-to-<name>` skills' instances) and lists the sessions another Claude session started (`claude -p`). Sessions you open yourself in the app or a terminal stay out.
