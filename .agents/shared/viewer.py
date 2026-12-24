@@ -1,7 +1,8 @@
 """Live, read-only view of every worker, Gemini, Codex and delegated Claude runs alike, for the human. The lead
-never calls it.
+never calls it. This is the macOS and Linux version: Windows has a native one, in guide-workers/viewer, which reads
+the same records. A change to what a backend records goes in both.
 
-    double-click guide-workers/scripts/viewer.cmd (Windows) or viewer.command (macOS),
+    double-click guide-workers/scripts/viewer.command (macOS),
     or: python viewer.py [--port 7380] [--no-browser] [--gemini-db <state.sqlite3>]
     It opens http://localhost:7380 and runs until its console window is closed.
 
@@ -25,6 +26,7 @@ SKILLS_DIR = Path(__file__).resolve().parents[1] / "skills"
 SHARED_SOURCES_DIR = Path(__file__).resolve().parent / "viewer_sources"
 SOURCES = {}  # key ("gemini", "codex") -> module
 LOAD_ERRORS = []
+SHOW_USAGE = False  # the bar at the bottom with each account's usage
 
 
 def load_sources():
@@ -86,7 +88,7 @@ class Handler(BaseHTTPRequestHandler):
         q = parse_qs(url.query)
         try:
             if url.path == "/":
-                self.send(200, PAGE, "text/html; charset=utf-8")
+                self.send(200, PAGE.replace("__SHOW_USAGE__", json.dumps(SHOW_USAGE)), "text/html; charset=utf-8")
             elif url.path == "/api/usage":
                 self.send(200, json.dumps(all_usage()), "application/json")
             elif url.path == "/api/tasks":
@@ -154,7 +156,7 @@ header .controls{margin-left:auto;display:flex;flex-wrap:wrap;gap:2px 14px}
 @media (max-width:479px){#facts{padding-left:11px}}
 label{color:var(--dim);font-size:12px;user-select:none}
 #feed{flex:1;overflow:auto;padding:12px 20px 100px}
-#chin{flex:none;display:flex;align-items:center;padding:6px 14px;border-top:1px solid var(--line);background:var(--panel);font-size:12px;color:var(--dim)}
+#chin[hidden]{display:none}#chin{flex:none;display:flex;align-items:center;padding:6px 14px;border-top:1px solid var(--line);background:var(--panel);font-size:12px;color:var(--dim)}
 #usage{display:grid;grid-template-columns:repeat(3,auto);justify-content:start;gap:2px 24px;cursor:default}#usage>span{display:flex;gap:10px;white-space:nowrap}#usage>.group{opacity:.6}
 /* One line per group needs about 560px. Below 600px, each group's name gets its own line with Session
    and Week side by side under it; below 440px, Session and Week stack too. */
@@ -189,7 +191,7 @@ label{color:var(--dim);font-size:12px;user-select:none}
 <label title="Keep this worker and its transcript. Unpinned workers are deleted 7 days after their last message."><input type="checkbox" id="keep"> do not delete after 7 days</label></span></div>
 <div id="sub" class="details"></div></header>
 <div id="feed"><div class="empty">Live view of the Gemini, Codex and delegated Claude workers. Read-only.</div></div>
-<footer id="chin"><span>Reading usage…</span></footer></main>
+<footer id="chin" hidden><span>Reading usage…</span></footer></main>
 <script>
 const $=s=>document.querySelector(s);let sel=null,after=0,tools={},list=[],lastMsg=null,lastThought=null;
 const ago=ts=>{if(!ts)return'';const s=Math.round(Date.now()/1000-ts);return s<60?s+'s ago':s<3600?Math.round(s/60)+'m ago':s<86400?Math.round(s/3600)+'h ago':Math.round(s/86400)+'d ago'};
@@ -295,7 +297,8 @@ async function loadUsage(){let sources;try{sources=await (await fetch('/api/usag
  if(!box.children.length){box.textContent=sources.some(u=>u.error)?'Usage unavailable':'Reading usage…';
   box.title=sources.filter(u=>u.error).map(u=>`${u.source}: ${u.error}`).join('\n')}
  $('#chin').replaceChildren(box)}
-loadTasks();loadUsage();setInterval(poll,1500);setInterval(loadTasks,4000);setInterval(loadUsage,30000);
+loadTasks();setInterval(poll,1500);setInterval(loadTasks,4000);
+if(__SHOW_USAGE__){$('#chin').hidden=false;loadUsage();setInterval(loadUsage,30000)}
 </script></body></html>"""
 
 
@@ -323,7 +326,8 @@ def main():
     print(f"Workers viewer at {url} (read-only). Close this window or press Ctrl+C to stop.")
     for source in SOURCES.values():
         source.configure(vars(a))
-        source.start()
+        if SHOW_USAGE:
+            source.start()  # a source starts only its usage reading
         print(f"{source.NAME}: {source.describe()}")
     for error in LOAD_ERRORS:
         print(f"not loaded: {error}")
