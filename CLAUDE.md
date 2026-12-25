@@ -2,7 +2,7 @@
 
 Also check for skills in .agents\skills:
 
-- **better-unit-tests**: use when writing tests.
+- **better-unit-tests**: use when writing tests, or when a test suite is slow.
 - **improve-ux-motion**: always check when adding/editing layouts (front & back UI).
 - **naming**: use to name code symbols correctly.
 
