@@ -83,6 +83,5 @@ fi
 
 step "Claude Code allow rule"
 "$python" "$here/merge.py" allow "$HOME/.claude/settings.json" "mcp__antigravity"
-chmod +x "$here/../../guide-workers/scripts/viewer.command" 2>/dev/null || true
 
 printf '\nDone. Open a new Claude Code session to load the antigravity tools.\n'

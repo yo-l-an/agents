@@ -20,8 +20,8 @@ from pathlib import Path
 from broker import find_db, server_path
 
 ACTIVE = {"starting", "running", "waiting", "interrupting"}
-# Pinned workers are never deleted. The file sits in the home folder, outside AppData, so the shared viewer
-# (started from Explorer, through viewer_source.py) and this script (started inside the Claude app) share it.
+# Pinned workers are never deleted. The file sits in the home folder, outside AppData, so the viewer
+# (started from Explorer), which writes it, and this script (started inside the Claude app) share it.
 PINS = Path.home() / ".gemini-workers" / "pinned.json"
 
 
@@ -30,13 +30,6 @@ def load_pins():
         return set(json.loads(PINS.read_text(encoding="utf-8")))
     except (OSError, ValueError):
         return set()
-
-
-def save_pins(pins):
-    PINS.parent.mkdir(parents=True, exist_ok=True)
-    tmp = PINS.with_suffix(".tmp")
-    tmp.write_text(json.dumps(sorted(pins)), encoding="utf-8")
-    os.replace(tmp, PINS)
 
 
 def stale(db, days):

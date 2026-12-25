@@ -51,11 +51,6 @@ def load_pins():
     return set(read_json(PINS_FILE, []))
 
 
-def save_pins(pins):
-    HOME_DIR.mkdir(parents=True, exist_ok=True)
-    write_json(PINS_FILE, sorted(pins))
-
-
 def is_process_alive(pid):
     if not pid:
         return False
