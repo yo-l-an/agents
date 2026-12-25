@@ -78,7 +78,7 @@ static class Program
             Native.ShowWarning("Port " + port + " is taken by another program, maybe the previous viewer: close its window, then turn this one on again.");
             return 1;
         }
-        var tray = new TrayIcon(INSTANCE_NAME, url, folder);
+        var tray = new TrayIcon(INSTANCE_NAME, url, Path.Combine(folder, "src", "tray"));
         server.TurnOffRequested += tray.Close;
         new Thread(server.Run, SERVER_STACK_BYTES) { IsBackground = true }.Start();
         if (usage != null) usage.Start();
