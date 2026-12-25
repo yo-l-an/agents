@@ -7,7 +7,7 @@
         "rule": "line-length",
         "value": "*",
         "files": [
-          ".agents/skills/guide-workers/viewer/pages/viewer.html"
+          "pages/viewer.html"
         ],
         "createdAt": "2026-12-24T16:27:58.733Z",
         "reason": "User asked: transcript text uses the full width of the window"

@@ -1,9 +1,9 @@
 @echo off
 rem Run once on a computer, and again after a change to a .cs file or after moving the repo: builds the workers viewer with
-rem the compiler Windows ships, registers its links, and opens the start page, the file to bookmark: viewer\start.html
+rem the compiler Windows ships, registers its links, and opens the start page, the file to bookmark: start.html
 rem Options: --port N, --gemini-db PATH, --usage (shows the usage bar). See the README.
 setlocal
-set "source=%~dp0..\viewer"
+set "source=%~dp0."
 set "output=%source%\bin"
 set "compiler=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if not exist "%output%" mkdir "%output%"

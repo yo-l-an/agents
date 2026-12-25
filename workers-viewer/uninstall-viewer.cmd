@@ -2,7 +2,7 @@
 rem Undoes setup-viewer.cmd: turns the workers viewer off, removes its links from Windows, and deletes the program it built.
 rem The workers' records and the pin lists stay. To have the viewer again, run setup-viewer.cmd.
 setlocal
-set "output=%~dp0..\viewer\bin"
+set "output=%~dp0bin"
 set "links=HKCU\Software\Classes\workers-viewer"
 if exist "%output%\workers-viewer.exe" start "" /wait "%output%\workers-viewer.exe" --quit
 reg query "%links%" >nul 2>&1 && reg delete "%links%" /f >nul
