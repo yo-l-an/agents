@@ -2,21 +2,21 @@
 
 ## Install
 
-Link every skill in `.agents\skills` into Claude Code (`~\.claude\skills`) as directory junctions, so edits here are live. From the repo root, and again after adding a skill:
+Run the installer from the repo root to sync `.agents/skills` into both `~/.agents/skills` and `~/.claude/skills`. Edits are live. Run it again after adding, renaming or removing a skill. It removes stale links only when they point to the same folder name in this checkout's `.agents/skills`.
+
+Windows PowerShell creates directory junctions without requiring administrator rights.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File bin\install-skills.ps1
 ```
 
-An existing folder or link of the same name is left alone and reported; `-Force` moves it to `~\.claude\skills\.trash` (or replaces the link). `-Target <folder>` installs elsewhere, for example `-Target $env:USERPROFILE\.agents\skills`.
-
-On macOS, the same script in bash links each skill as a symbolic link:
+On macOS, Linux and Git Bash, the Bash installer creates symbolic links. If Windows denies symlink creation in Git Bash, use the PowerShell installer.
 
 ```bash
 bin/install-skills.sh
 ```
 
-It takes the same options as `--force` and `--target <folder>`.
+Use `-Target <folder>` or `--target <folder>` to sync just one folder. Conflicts are reported and skipped. With `-Force` or `--force`, the installer replaces conflicting links and moves conflicting folders into the destination's `.trash`.
 
 ## Workers
 

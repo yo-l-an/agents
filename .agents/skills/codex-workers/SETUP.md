@@ -15,7 +15,7 @@ Done when all of them hold.
 
 ## 2. Link the skills
 
-From the repo: `bash bin/install-skills.sh` on macOS and Linux, `powershell -ExecutionPolicy Bypass -File bin\install-skills.ps1` on Windows. They link every skill into `~/.claude/skills`.
+From the repo, run `bash bin/install-skills.sh` on macOS and Linux or `powershell -ExecutionPolicy Bypass -File bin\install-skills.ps1` on Windows. This links every skill into both `~/.agents/skills` and `~/.claude/skills`.
 
 Done when `~/.claude/skills/codex-workers` and `~/.claude/skills/guide-workers` link to the repo's `.agents/skills/codex-workers` and `.agents/skills/guide-workers`: this skill is used with guide-workers.
 
