@@ -1,11 +1,11 @@
 ---
-name: better-unit-tests
+name: better-tests
 description: Test-writing rules, and a procedure to speed up a slow suite without losing coverage. Use when writing tests, or when a test suite is slow.
 ---
 
-To make a slow test suite faster, follow [SPEED-UP.md](SPEED-UP.md).
+To make a slow test suite faster, follow [SPEED-UP.md](./SPEED-UP.md).
 
-## Guidelines
+## Strict guidelines
 
 - NEVER write unit tests after you write code.
 - Highly prefer E2E tests as the sole testing mechanism: fast, acceptance-level, through a minimal public API, ending on a verifiable and repeatable artifact. Reserve narrow unit tests for isolated rules (parsers, regex) or explicit requests.
