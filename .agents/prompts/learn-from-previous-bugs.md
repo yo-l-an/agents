@@ -1,0 +1,1 @@
+Look at the previous bugfixes. If we were to start this project over from scratch, what architecture decisions or feature adjustments would totally obviate those problems?
